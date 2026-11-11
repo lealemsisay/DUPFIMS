@@ -36,16 +36,8 @@ export default async function DashboardPage() {
       "Delegated campus responsibilities and authorized information.",
     "University President":
       "Institutional overview of information authorized for your office.",
-    "University Vice President 1":
-      "University Vice President 1 workspace and personal notification inbox.",
-    "University Vice President 2":
-      "University Vice President 2 workspace and personal notification inbox.",
-    "University Vice President 3":
-      "University Vice President 3 workspace and personal notification inbox.",
-    "University Vice President 4":
-      "University Vice President 4 workspace and personal notification inbox.",
-    "University Vice President 5":
-      "University Vice President 5 workspace and personal notification inbox.",
+    "University Vice President":
+      "University Vice President workspace and personal notification inbox.",
     "President's Office Staff":
       "Authorized office workflows and forwarded information.",
     "System Administrator":

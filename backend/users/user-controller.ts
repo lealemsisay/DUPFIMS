@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { NextFunction, Request, Response } from "express";
 import { ExclusiveRoleAlreadyAssignedError } from "./user-repository";
 import { UserManagementError } from "./user-service";
+import { ProvisioningError } from "./provisioning-service";
 
 export function sendUserError(
   error: unknown,
@@ -10,6 +11,10 @@ export function sendUserError(
 ) {
   if (error instanceof ExclusiveRoleAlreadyAssignedError) {
     response.status(409).json({ error: error.message });
+    return;
+  }
+  if (error instanceof ProvisioningError) {
+    response.status(error.status).json({ error: error.message });
     return;
   }
   if (error instanceof UserManagementError) {
@@ -44,6 +49,7 @@ const userFieldLabels: Record<string, string> = {
   roleId: "User role",
   campusId: "Campus assignment",
   organizationalUnitId: "Organizational unit",
+  positionId: "University Vice President position",
   status: "Account status",
   mustChangePassword: "First-login password-change requirement",
 };

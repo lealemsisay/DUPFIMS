@@ -13,7 +13,10 @@ import {
   type accountRequestDecisionSchema,
   type accountRequestListSchema,
 } from "./account-request-validation";
-import { organizationalUnitRoleNames } from "./assignable-roles";
+import {
+  organizationalUnitRoleNames,
+  universityLeadershipRoleNames,
+} from "./assignable-roles";
 import type { z } from "zod";
 
 type AccountRequestRole =
@@ -74,9 +77,14 @@ async function validateInput(input: AccountRequestInput) {
     where: { id: input.roleId },
     select: { id: true, name: true },
   });
-  if (!role || role.name === "System Administrator") {
+  const universityLeadershipRoles = universityLeadershipRoleNames as readonly string[];
+  if (
+    !role ||
+    role.name === "System Administrator" ||
+    universityLeadershipRoles.includes(role.name)
+  ) {
     throw new AccountRequestServiceError(
-      "The selected role cannot be requested.",
+      "The selected role cannot be requested. Initial institutional leadership accounts are provisioned by the System Administrator.",
       400,
     );
   }
@@ -138,7 +146,14 @@ async function toRepositoryInput(
 export async function getRequestFormOptions() {
   const [roles, campuses, organizationalUnits] = await prisma.$transaction([
     prisma.role.findMany({
-      where: { name: { not: "System Administrator" } },
+      where: {
+        name: {
+          notIn: [
+            "System Administrator",
+            ...(universityLeadershipRoleNames as readonly string[]),
+          ],
+        },
+      },
       select: { id: true, name: true },
       orderBy: { name: "asc" },
     }),

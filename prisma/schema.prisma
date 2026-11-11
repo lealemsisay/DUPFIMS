@@ -62,6 +62,21 @@ model User {
   submittedAccountRequests UserAccountRequest[]     @relation("AccountRequestSubmitter")
   approvedAccountRequest  UserAccountRequest?       @relation("ApprovedAccount")
   accountApprovalDecisions AccountRequestDecision[] @relation("AccountRequestApprover")
+  universityVicePresidentPosition UniversityVicePresidentPosition? @relation("UniversityVicePresidentAssignment")
+}
+
+model UniversityVicePresidentPosition {
+  id             String   @id @default(cuid())
+  positionNumber Int      @unique
+  title          String
+  description    String?
+  isActive       Boolean  @default(true)
+  assignedUserId String?  @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  assignedUser   User?    @relation("UniversityVicePresidentAssignment", fields: [assignedUserId], references: [id], onDelete: SetNull)
+
+  @@index([isActive])
 }
 
 model UserSession {

@@ -36,6 +36,13 @@ const userSelect = {
       organizationalUnit: { select: { id: true, name: true } },
     },
   },
+  universityVicePresidentPosition: {
+    select: {
+      id: true,
+      title: true,
+      isActive: true,
+    },
+  },
 } satisfies Prisma.UserSelect;
 
 export async function listUsers(

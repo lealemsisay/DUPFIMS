@@ -3,11 +3,7 @@ export const systemAdministratorManagedRoleNames = [
   "Peace Forum Vice President",
   "Secretary",
   "University President",
-  "University Vice President 1",
-  "University Vice President 2",
-  "University Vice President 3",
-  "University Vice President 4",
-  "University Vice President 5",
+  "University Vice President",
   "President's Office Staff",
 ] as const;
 
@@ -36,11 +32,24 @@ export const exclusiveRoleNames = [
   "Secretary",
   "President's Representative",
   "University President",
-  "University Vice President 1",
-  "University Vice President 2",
-  "University Vice President 3",
-  "University Vice President 4",
-  "University Vice President 5",
+] as const;
+
+// Initial institutional leadership accounts the System Administrator provisions
+// directly. These are controlled provisioning operations, not ordinary account
+// requests. University Vice President accounts are not exclusive at the role
+// level: each of the five configured positions is assigned to at most one
+// account.
+export const systemAdministratorProvisionableRoleNames = [
+  "Peace Forum President",
+  "University President",
+  "University Vice President",
+  "President's Office Staff",
+] as const;
+
+export const universityLeadershipRoleNames = [
+  "University President",
+  "University Vice President",
+  "President's Office Staff",
 ] as const;
 
 export const peaceForumAccountRoleNames = [
@@ -54,11 +63,7 @@ export const peaceForumAccountRoleNames = [
 export const allAccountRoleNames = [
   ...peaceForumAccountRoleNames,
   "University President",
-  "University Vice President 1",
-  "University Vice President 2",
-  "University Vice President 3",
-  "University Vice President 4",
-  "University Vice President 5",
+  "University Vice President",
   "President's Office Staff",
   "System Administrator",
 ] as const;

@@ -33,6 +33,8 @@ import {
   userListQuerySchema,
 } from "./user-validation";
 import { delegationSchema } from "./delegation-validation";
+import { provisionUserSchema } from "./provisioning-validation";
+import { provisionLeadershipAccount } from "./provisioning-service";
 
 type UserRouterMiddleware = {
   requireSession: RequestHandler;
@@ -114,11 +116,30 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
   router.post(
     "/",
     middleware.requireSameOrigin,
-    (_request, response) => {
-      response.status(403).json({
-        error: "New accounts must be submitted as approval requests.",
-      });
-    },
+    route(async (request, response) => {
+      const parsed = provisionUserSchema.safeParse(request.body);
+      if (!parsed.success) {
+        invalidRequest(
+          response,
+          parsed.error.issues.map(({ path }) => String(path[0] ?? "")),
+        );
+        return;
+      }
+      const actorRole = await requireUserManagerRole(
+        request.authenticatedUser?.roles ?? [],
+      );
+      if (actorRole !== "System Administrator") {
+        response.status(403).json({
+          error: "New accounts must be submitted as approval requests.",
+        });
+        return;
+      }
+      const user = await provisionLeadershipAccount(
+        getActorId(request),
+        parsed.data,
+      );
+      response.status(201).json({ user });
+    }),
   );
 
   router.get(

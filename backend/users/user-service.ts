@@ -27,11 +27,13 @@ import type {
 import type { z } from "zod";
 import {
   managedRoleNamesFor,
+  systemAdministratorProvisionableRoleNames,
   type UserDirectoryRole,
   type UserManagerRole,
   organizationalUnitRoleNames,
   visibleRoleNamesFor,
 } from "./assignable-roles";
+import { listPositions } from "./provisioning-service";
 
 const organizationalUnitRoles = new Set<string>(organizationalUnitRoleNames);
 
@@ -144,10 +146,15 @@ async function getVisibleManagedUser(
 export async function getManagementOptions(actorRole: UserManagerRole) {
   const [roles, campuses, organizationalUnits] = await getUserOptions();
   const managedRoleNames = new Set<string>(managedRoleNamesFor(actorRole));
-  return {
+  const provisionableRoleNames = new Set<string>(
+    systemAdministratorProvisionableRoleNames,
+  );
+  const options = {
     roles: roles.map((role) => ({
       ...role,
-      createAllowed: false,
+      createAllowed:
+        actorRole === "System Administrator" &&
+        provisionableRoleNames.has(role.name),
       changeAllowed:
         managedRoleNames.has(role.name) &&
         role.name !== "Peace Forum President",
@@ -155,6 +162,10 @@ export async function getManagementOptions(actorRole: UserManagerRole) {
     campuses,
     organizationalUnits,
   };
+  if (actorRole === "System Administrator") {
+    return { ...options, positions: await listPositions() };
+  }
+  return options;
 }
 
 export async function searchUsers(

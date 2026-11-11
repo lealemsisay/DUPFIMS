@@ -962,6 +962,40 @@ a {
   align-items: center;
 }
 
+.user-management-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.user-sections {
+  display: grid;
+  gap: 18px;
+}
+
+.user-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 13px 14px;
+}
+
+.user-section-header h2 {
+  margin: 0;
+  color: #30463a;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.user-section-header > span {
+  color: #7b8881;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .user-primary-button,
 .user-secondary-button {
   min-height: 38px;
@@ -1394,7 +1428,8 @@ a {
 }
 
 .user-form input:not([type="checkbox"]),
-.user-form select {
+.user-form select,
+.user-form textarea {
   width: 100%;
   min-height: 38px;
   border: 1px solid #dce5e0;
@@ -1406,8 +1441,17 @@ a {
   font-size: 12px;
 }
 
+.user-form textarea {
+  resize: vertical;
+}
+
+.user-form-grid textarea {
+  grid-column: 1 / -1;
+}
+
 .user-form input:focus,
-.user-form select:focus {
+.user-form select:focus,
+.user-form textarea:focus {
   border-color: var(--du-green-light);
   outline: 2px solid rgba(67, 161, 122, 0.12);
 }

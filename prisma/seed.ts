@@ -4,8 +4,10 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { hashPassword } from "../src/lib/password";
 
-config({ path: resolve(process.cwd(), ".env"), override: true });
-config({ path: resolve(process.cwd(), "backend", ".env"), override: true });
+// In test mode the test runner sets DATABASE_URL before this module loads,
+// so existing environment values are respected instead of being overridden.
+config({ path: resolve(process.cwd(), ".env"), override: process.env.NODE_ENV !== "test" });
+config({ path: resolve(process.cwd(), "backend", ".env"), override: process.env.NODE_ENV !== "test" });
 
 const prisma = new PrismaClient();
 
@@ -43,30 +45,6 @@ const permissionDefinitions = [
   ["information:forward", "Forward information to university leadership."],
   ["customfields:manage", "Create and archive custom student fields."],
 ] as const;
-
-const executiveCore = [
-  "dashboard:read",
-  "student:read",
-  "student:manage",
-  "case:read",
-  "case:manage",
-  "information:read",
-  "information:submit",
-  "notifications:read",
-  "messages:read",
-];
-
-// Everything the President page has, except account decisions and forwarding.
-const presidentLevel = [
-  ...executiveCore,
-  "information:manage",
-  "reports:read",
-  "audit:read",
-  "customfields:manage",
-  "users:read",
-  "users:request",
-];
-
 
 const roleDefinitions = [
   {
@@ -187,9 +165,10 @@ const roleDefinitions = [
       "reports:read",
     ],
   },
-  ...Array.from({ length: 5 }, (_, index) => ({
-    name: `University Vice President ${index + 1}`,
-    description: `University Vice President seat ${index + 1}; assign the official portfolio when provisioning the account.`,
+  {
+    name: "University Vice President",
+    description:
+      "University Vice President account; the official position title is configured per position.",
     isGlobal: true,
     permissions: [
       "dashboard:read",
@@ -198,7 +177,7 @@ const roleDefinitions = [
       "messages:read",
       "reports:read",
     ],
-  })),
+  },
   {
     name: "President's Office Staff",
     description: "Supports the University President's office.",
@@ -226,7 +205,15 @@ const organizationalUnitNames = [
   "Campus Police",
 ];
 
-async function main() {
+export async function seedDatabase() {
+  try {
+    await seed();
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function seed() {
   const initialAdmin = initialAdminSchema.safeParse({
     name: process.env.INITIAL_ADMIN_NAME,
     username: process.env.INITIAL_ADMIN_USERNAME,
@@ -286,6 +273,27 @@ async function main() {
     });
   }
 
+  const defaultPositionTitles: Array<[number, string]> = [
+    [1, "Vice President for Academic Affairs"],
+    [2, "Vice President for Research and Community Service"],
+    [3, "Vice President for Administration and Development"],
+    [4, "Vice President for Student Affairs"],
+    [5, "Vice President for Finance and Business Development"],
+  ];
+  for (const [positionNumber, title] of defaultPositionTitles) {
+    await prisma.universityVicePresidentPosition.upsert({
+      where: { positionNumber },
+      update: {},
+      create: {
+        positionNumber,
+        title,
+        description:
+          "University Vice President position; the System Administrator configures the official title, description, and assigned account.",
+        isActive: true,
+      },
+    });
+  }
+
   const systemAdministrator = await prisma.role.findUniqueOrThrow({
     where: { name: "System Administrator" },
   });
@@ -339,11 +347,12 @@ async function main() {
   });
 }
 
-main()
-  .catch((error: unknown) => {
+const invokedDirectly =
+  process.argv[1]?.replace(/\\/g, "/").endsWith("/prisma/seed.ts") ?? false;
+
+if (invokedDirectly) {
+  seedDatabase().catch((error: unknown) => {
     console.error("Database role seeding failed.", error);
     process.exitCode = 1;
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
   });
+}

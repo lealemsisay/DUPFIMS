@@ -3,6 +3,7 @@ import { prisma } from "../prisma";
 import {
   exclusiveRoleNames,
   organizationalUnitRoleNames,
+  universityLeadershipRoleNames,
 } from "./assignable-roles";
 
 const requestSelect = {
@@ -314,6 +315,16 @@ export async function decideAccountRequest(
       if (request.status !== "PENDING_APPROVAL") {
         throw new AccountRequestRepositoryError(
           "This account request is no longer pending approval.",
+          409,
+        );
+      }
+      if (
+        (universityLeadershipRoleNames as readonly string[]).includes(
+          request.role.name,
+        )
+      ) {
+        throw new AccountRequestRepositoryError(
+          "University leadership accounts cannot be created through account requests.",
           409,
         );
       }

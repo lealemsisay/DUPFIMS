@@ -15,10 +15,13 @@ import {
   createUserRouter,
 } from "./users/user-routes";
 import { createAccountRequestRouter } from "./users/account-request-routes";
+import { createPositionRouter } from "./users/position-routes";
 import { createCampusRouter } from "./campuses/campus-routes";
 import { createNotificationRouter } from "./notifications/notification-routes";
 
-config({ path: resolve(process.cwd(), ".env"), override: true });
+// In test mode the test runner sets DATABASE_URL before this module loads,
+// so existing environment values are respected instead of being overridden.
+config({ path: resolve(process.cwd(), ".env"), override: process.env.NODE_ENV !== "test" });
 config({ path: resolve(process.cwd(), "backend", ".env") });
 
 const app = express();
@@ -364,6 +367,15 @@ app.use(
 );
 
 app.use(
+  "/api/university-vice-president-positions",
+  createPositionRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
+);
+
+app.use(
   "/api/users",
   createUserRouter({
     requireSession,
@@ -490,16 +502,20 @@ app.use(
   },
 );
 
-const server = app.listen(port, "127.0.0.1", () => {
-  console.log(`DUPFIMS backend API listening on http://127.0.0.1:${port}`);
-});
+export { app };
 
-async function shutdown() {
-  server.close(async () => {
-    await prisma.$disconnect();
-    process.exit(0);
+if (process.env.NODE_ENV !== "test") {
+  const server = app.listen(port, "127.0.0.1", () => {
+    console.log(`DUPFIMS backend API listening on http://127.0.0.1:${port}`);
   });
-}
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+  async function shutdown() {
+    server.close(async () => {
+      await prisma.$disconnect();
+      process.exit(0);
+    });
+  }
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
