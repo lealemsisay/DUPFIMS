@@ -1,6 +1,12 @@
 "use client";
 
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Plus,
   RefreshCw,
   Search,
@@ -10,17 +16,35 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { PasswordInput } from "./password-input";
 import { RowActionMenu } from "./row-action-menu";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
-type UserStatus = "ACTIVE" | "INACTIVE" | "SUSPENDED" | "LOCKED";
+type UserStatus = "ACTIVE" | "INACTIVE" | "SUSPENDED" | "LOCKED" | "ARCHIVED";
+type ManageableStatus = Exclude<UserStatus, "LOCKED">;
+
+const userStatusLabels: Record<UserStatus, string> = {
+  ACTIVE: "Active",
+  INACTIVE: "Deactivated",
+  SUSPENDED: "Suspended",
+  LOCKED: "Locked",
+  ARCHIVED: "Archived",
+};
+
+const requestStatusLabels: Record<string, string> = {
+  PENDING_APPROVAL: "Pending",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  RETURNED_FOR_CORRECTION: "Returned for correction",
+};
 type Assignment = {
   id: string;
   name: string;
   code?: string;
   createAllowed?: boolean;
   changeAllowed?: boolean;
+  isActive?: boolean;
 };
 type ManagedUser = {
   id: string;
@@ -66,13 +90,22 @@ type Delegation = {
   grantor: { fullName: string; username: string };
 };
 type UserForm = {
+  username: string;
   fullName: string;
   email: string;
   phoneNumber: string;
   campusId: string;
   organizationalUnitId: string;
 };
-type Panel = "view" | "edit" | "role" | "reset" | null;
+type Panel = "view" | "edit" | "username" | "role" | "reset" | null;
+type SortKey =
+  | "name"
+  | "role"
+  | "campus"
+  | "status"
+  | "createdAt"
+  | "lastLogin";
+type SortDirection = "asc" | "desc";
 
 type UniversityVicePresidentPosition = {
   id: string;
@@ -94,6 +127,8 @@ type PositionPanel =
   | "view"
   | "edit"
   | "assign"
+  | "reassign"
+  | "succession"
   | "title"
   | "description"
   | "history"
@@ -134,6 +169,7 @@ type AccountRequestSummary = {
 };
 
 const emptyForm: UserForm = {
+  username: "",
   fullName: "",
   email: "",
   phoneNumber: "",
@@ -153,10 +189,48 @@ const emptyCreateForm: CreateForm = {
   passwordConfirmation: "",
 };
 
-const pageSize = 100;
+const fetchPageSize = 100;
+const pageSize = 10;
+
+const universityWideRoleNames = new Set([
+  "Peace Forum President",
+  "Peace Forum Vice President",
+  "University President",
+  "President's Office Chairman",
+  "University Vice President",
+]);
+
+const campusSpecificRoleNames = new Set([
+  "Peace Forum Secretary",
+  "Secretary",
+]);
 
 function formatDate(value: string | null) {
   return value ? new Date(value).toLocaleString() : "Never";
+}
+
+function CampusOptions({
+  campuses,
+  emptyLabel,
+}: {
+  campuses: Assignment[];
+  emptyLabel: string;
+}) {
+  return (
+    <>
+      <option value="">{emptyLabel}</option>
+      {campuses.map((campus) => (
+        <option
+          value={campus.id}
+          key={campus.id}
+          disabled={campus.isActive === false}
+        >
+          {campus.name} ({campus.code})
+          {campus.isActive === false ? " — inactive" : ""}
+        </option>
+      ))}
+    </>
+  );
 }
 
 function roleName(user: ManagedUser) {
@@ -175,7 +249,7 @@ function campusName(user: ManagedUser) {
   return (
     user.campuses
       .map(({ campus }) => campus.name)
-      .join(", ") || "All campuses / not assigned"
+      .join(", ") || "All Campuses"
   );
 }
 
@@ -253,6 +327,10 @@ export function UserManagement({
   const [roleFilter, setRoleFilter] = useState("");
   const [campusFilter, setCampusFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
+  const [page, setPage] = useState(1);
+  const [totalUsers, setTotalUsers] = useState(0);
   const [panel, setPanel] = useState<Panel>(null);
   const [activeUser, setActiveUser] = useState<ManagedUser>();
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
@@ -265,6 +343,11 @@ export function UserManagement({
   const [roleValue, setRoleValue] = useState("");
   const [resetPassword, setResetPassword] = useState("");
   const [resetConfirmation, setResetConfirmation] = useState("");
+  const [resetTokenResult, setResetTokenResult] = useState<{
+    token: string;
+    expiresAt: string;
+    username: string;
+  } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState<CreateForm>(emptyCreateForm);
   const [positionPanel, setPositionPanel] = useState<PositionPanel>(null);
@@ -272,8 +355,12 @@ export function UserManagement({
   const [positionForm, setPositionForm] = useState({ title: "", description: "" });
   const [positionHistory, setPositionHistory] = useState<AuditEntry[]>([]);
   const [assignUserId, setAssignUserId] = useState("");
+  const [reassignToPositionId, setReassignToPositionId] = useState("");
+  const [successionUserId, setSuccessionUserId] = useState("");
+  const [successionReason, setSuccessionReason] = useState("");
   const [requestPanel, setRequestPanel] = useState<AccountRequestSummary | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -301,6 +388,7 @@ export function UserManagement({
               "Secretary",
               "University President",
               "University Vice President",
+              "President's Office Chairman",
               "President's Office Staff",
             ]
           : [
@@ -322,7 +410,7 @@ export function UserManagement({
     try {
       const query = new URLSearchParams({
         page: "1",
-        pageSize: String(pageSize),
+        pageSize: String(fetchPageSize),
       });
       if (search.trim()) query.set("search", search.trim());
       if (roleFilter) query.set("roleId", roleFilter);
@@ -333,6 +421,7 @@ export function UserManagement({
         pagination: { total: number };
       }>(`/api/users?${query}`);
       setUsers(result.users);
+      setTotalUsers(result.pagination.total);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load users.");
     } finally {
@@ -380,6 +469,36 @@ export function UserManagement({
     await Promise.all([loadUsers(), loadOptions(), loadRequests()]);
   }
 
+  async function exportAccounts(format: "csv" | "xlsx" | "pdf") {
+    setError("");
+    setExporting(true);
+    const params = new URLSearchParams({ format });
+    if (search.trim()) params.set("search", search.trim());
+    if (roleFilter) params.set("roleId", roleFilter);
+    if (campusFilter) params.set("campusId", campusFilter);
+    if (statusFilter) params.set("status", statusFilter);
+    try {
+      const result = await requestJson<{
+        contentBase64: string;
+        contentType: string;
+        fileName: string;
+      }>(`/api/users/export?${params.toString()}`);
+      const bytes = Uint8Array.from(atob(result.contentBase64), (character) =>
+        character.charCodeAt(0),
+      );
+      const url = URL.createObjectURL(new Blob([bytes], { type: result.contentType }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = result.fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to export accounts.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   function closePanel() {
     setPanel(null);
     setActiveUser(undefined);
@@ -392,6 +511,7 @@ export function UserManagement({
     setActiveUser(user);
     setForm({
       ...emptyForm,
+      username: user.username,
       fullName: user.fullName,
       email: user.email ?? "",
       phoneNumber: user.phoneNumber ?? "",
@@ -517,6 +637,20 @@ export function UserManagement({
         organizationalUnitId: form.organizationalUnitId || null,
       };
       if (activeUser) {
+        const nextUsername = form.username.trim();
+        if (
+          systemAdministrator &&
+          nextUsername &&
+          nextUsername !== activeUser.username
+        ) {
+          await requestJson(
+            `/api/users/${encodeURIComponent(activeUser.id)}/username`,
+            {
+              method: "PATCH",
+              body: JSON.stringify({ username: nextUsername }),
+            },
+          );
+        }
         await requestJson(`/api/users/${encodeURIComponent(activeUser.id)}`, {
           method: "PUT",
           body: JSON.stringify(body),
@@ -532,6 +666,70 @@ export function UserManagement({
     } finally {
       setBusy(false);
     }
+  }
+
+  function startUsernameChange(user: ManagedUser) {
+    setError("");
+    setNotice("");
+    setActiveUser(user);
+    setForm({ ...emptyForm, username: user.username });
+    setPanel("username");
+  }
+
+  async function submitUsernameChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeUser) return;
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const result = await requestJson<{ user: ManagedUser }>(
+        `/api/users/${encodeURIComponent(activeUser.id)}/username`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ username: form.username.trim() }),
+        },
+      );
+      setUsers((current) =>
+        current.map((user) =>
+          user.id === activeUser.id ? result.user : user,
+        ),
+      );
+      setNotice("The username was changed. Existing sessions remain active.");
+      closePanel();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Unable to change the username.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleSort(key: SortKey) {
+    if (key === sortKey) {
+      setSortDirection((direction) => (direction === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDirection("asc");
+    }
+    setPage(1);
+  }
+
+  function sortValue(user: ManagedUser, key: SortKey) {
+    const value =
+      key === "name"
+        ? user.fullName
+        : key === "role"
+          ? roleName(user)
+          : key === "campus"
+            ? `${campusName(user)} ${unitName(user)}`
+            : key === "status"
+              ? user.status
+              : key === "createdAt"
+                ? user.createdAt
+                : user.lastLoginAt ?? "";
+    return value.toLocaleLowerCase("en-US");
   }
 
   async function changeRole() {
@@ -559,13 +757,15 @@ export function UserManagement({
     }
   }
 
-  async function setStatus(user: ManagedUser, status: "ACTIVE" | "INACTIVE" | "SUSPENDED") {
+  async function setStatus(user: ManagedUser, status: ManageableStatus) {
     const label =
       status === "ACTIVE"
         ? "reactivate"
         : status === "INACTIVE"
           ? "deactivate"
-          : "suspend";
+          : status === "ARCHIVED"
+            ? "archive"
+            : "suspend";
     if (!window.confirm(`Are you sure you want to ${label} ${user.fullName}?`)) {
       return;
     }
@@ -578,10 +778,14 @@ export function UserManagement({
       });
       setNotice(
         status === "ACTIVE"
-          ? "Account reactivated."
+          ? user.status === "ARCHIVED"
+            ? "Archived account restored."
+            : "Account reactivated."
           : status === "INACTIVE"
             ? "Account deactivated."
-            : "Account suspended.",
+            : status === "ARCHIVED"
+              ? "Account archived."
+              : "Account suspended.",
       );
       await loadUsers();
     } catch (cause) {
@@ -628,6 +832,31 @@ export function UserManagement({
       await loadUsers();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to reset the password.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function issueResetToken(user: ManagedUser) {
+    if (
+      !window.confirm(
+        `Issue a one-time password reset token for ${user.fullName}? Any earlier unused token will be cancelled.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await requestJson<{
+        reset: { token: string; expiresAt: string; username: string };
+      }>(`/api/users/${encodeURIComponent(user.id)}/password-reset-token`, {
+        method: "POST",
+      });
+      setResetTokenResult(result.reset);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to issue a reset token.");
     } finally {
       setBusy(false);
     }
@@ -692,6 +921,9 @@ export function UserManagement({
       description: position.description ?? "",
     });
     setAssignUserId("");
+    setReassignToPositionId("");
+    setSuccessionUserId("");
+    setSuccessionReason("");
     setPositionHistory([]);
     setPositionPanel(next);
   }
@@ -810,6 +1042,59 @@ export function UserManagement({
     }
   }
 
+  async function submitPositionReassignment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activePosition || !reassignToPositionId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await requestJson(
+        `/api/university-vice-president-positions/${encodeURIComponent(activePosition.id)}/reassign`,
+        {
+          method: "POST",
+          body: JSON.stringify({ toPositionId: reassignToPositionId }),
+        },
+      );
+      setNotice("University Vice President was reassigned; position history was preserved.");
+      closePositionPanel();
+      await refreshData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to reassign the position.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitPresidentSuccession(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!successionUserId || successionReason.trim().length < 8) return;
+    if (
+      !window.confirm(
+        "Transfer the Peace Forum Presidency to the selected account? The current president will be deactivated immediately.",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await requestJson("/api/users/president-succession", {
+        method: "POST",
+        body: JSON.stringify({
+          successorUserId: successionUserId,
+          reason: successionReason.trim(),
+        }),
+      });
+      setNotice("Peace Forum Presidency was transferred; prior approval history remains intact.");
+      closePositionPanel();
+      await refreshData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to transfer the presidency.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function togglePositionStatus(
     position: UniversityVicePresidentPosition,
     isActive: boolean,
@@ -842,8 +1127,24 @@ export function UserManagement({
 
   const unitRequired =
     Boolean(activeUser && organizationalRoleNames.has(roleName(activeUser)));
+  const editUserUniversityWide =
+    Boolean(activeUser && universityWideRoleNames.has(roleName(activeUser)));
 
-  const filteredUsers = users;
+  const sortedUsers = useMemo(() => {
+    const sorted = [...users].sort((left, right) => {
+      const leftValue = sortValue(left, sortKey);
+      const rightValue = sortValue(right, sortKey);
+      const comparison = leftValue.localeCompare(rightValue, "en-US");
+      return sortDirection === "asc" ? comparison : -comparison;
+    });
+    return sorted;
+  }, [sortDirection, sortKey, users]);
+  const totalPages = Math.max(1, Math.ceil(sortedUsers.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageUsers = sortedUsers.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
   const sectionDefinitions = systemAdministrator
     ? [
         {
@@ -867,9 +1168,9 @@ export function UserManagement({
           roleNames: ["University Vice President"],
         },
         {
-          key: "presidents-office-staff",
-          title: "President's Office Staff",
-          roleNames: ["President's Office Staff"],
+          key: "presidents-office",
+          title: "President's Office",
+          roleNames: ["President's Office Chairman", "President's Office Staff"],
         },
         {
           key: "other-authorized-users",
@@ -902,7 +1203,7 @@ export function UserManagement({
         for (const name of definition.roleNames) assigned.add(name);
       }
     }
-    return filteredUsers.filter((user) => {
+    return pageUsers.filter((user) => {
       const names = user.roles.map(({ role }) => role.name);
       if (roleNames === null) return !names.some((name) => assigned.has(name));
       return names.some((name) => roleNames.includes(name));
@@ -926,15 +1227,57 @@ export function UserManagement({
           </span>
         </header>
         <div className="user-table-wrap">
-          <table className="user-table">
+          <table className="user-table user-table-compact">
+            <colgroup>
+              <col className="user-col-name" />
+              <col className="user-col-role" />
+              <col className="user-col-campus" />
+              <col className="user-col-status" />
+              <col className="user-col-date" />
+              <col className="user-col-date" />
+              <col className="user-col-actions" />
+            </colgroup>
             <thead>
               <tr>
-                <th scope="col">Full name / username</th>
-                <th scope="col">Role</th>
-                <th scope="col">Campus / unit</th>
-                <th scope="col">Status</th>
-                <th scope="col">Created</th>
-                <th scope="col">Last login</th>
+                {(
+                  [
+                    ["name", "Full name / username"],
+                    ["role", "Role"],
+                    ["campus", "Campus / unit"],
+                    ["status", "Status"],
+                    ["createdAt", "Created"],
+                    ["lastLogin", "Last login"],
+                  ] as Array<[SortKey, string]>
+                ).map(([key, label]) => {
+                  const active = sortKey === key;
+                  const Icon = active
+                    ? sortDirection === "asc"
+                      ? ArrowUp
+                      : ArrowDown
+                    : ArrowUpDown;
+                  return (
+                    <th
+                      scope="col"
+                      key={key}
+                      aria-sort={
+                        active
+                          ? sortDirection === "asc"
+                            ? "ascending"
+                            : "descending"
+                          : "none"
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="user-sort-button"
+                        onClick={() => toggleSort(key)}
+                      >
+                        {label}
+                        <Icon aria-hidden="true" size={12} />
+                      </button>
+                    </th>
+                  );
+                })}
                 <th scope="col">Actions</th>
               </tr>
             </thead>
@@ -956,6 +1299,14 @@ export function UserManagement({
                     label: "View account and history",
                     onSelect: () => void viewUser(user),
                   },
+                  ...(systemAdministrator
+                    ? [
+                        {
+                          label: "Change username",
+                          onSelect: () => startUsernameChange(user),
+                        },
+                      ]
+                    : []),
                   ...(canManageAccount
                     ? [
                         {
@@ -975,11 +1326,21 @@ export function UserManagement({
                           label: "Reset password",
                           onSelect: () => startPasswordReset(user),
                         },
+                        ...(systemAdministrator
+                          ? [
+                              {
+                                label: "Issue reset token",
+                                onSelect: () => void issueResetToken(user),
+                              },
+                            ]
+                          : []),
                         {
                           label:
                             user.status === "ACTIVE"
                               ? "Suspend account"
-                              : "Activate account",
+                              : user.status === "ARCHIVED"
+                                ? "Restore archived account"
+                                : "Activate account",
                           onSelect: () =>
                             void setStatus(
                               user,
@@ -995,17 +1356,26 @@ export function UserManagement({
                               },
                             ]
                           : []),
+                        ...(user.status !== "ARCHIVED"
+                          ? [
+                              {
+                                label: "Archive account",
+                                onSelect: () => void setStatus(user, "ARCHIVED"),
+                                destructive: true,
+                              },
+                            ]
+                          : []),
                       ]
                     : []),
                 ];
                 return (
                   <tr key={user.id}>
-                    <td>
+                    <td data-label="Full name / username">
                       <strong>{user.fullName}</strong>
                       <span className="user-table-secondary">@{user.username} · {user.email ?? "No email"}</span>
                       {protectedAccount ? <span className="user-protected-label"><Shield size={12} /> Protected</span> : null}
                     </td>
-                    <td>
+                    <td data-label="Role">
                       <span>{roleName(user)}</span>
                       {user.universityVicePresidentPosition ? (
                         <span className="user-table-secondary">
@@ -1013,14 +1383,14 @@ export function UserManagement({
                         </span>
                       ) : null}
                     </td>
-                    <td>
+                    <td data-label="Campus / unit">
                       <span>{campusName(user)}</span>
                       <span className="user-table-secondary">{unitName(user)}</span>
                     </td>
-                    <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
-                    <td>{new Date(user.createdAt).toLocaleDateString()}</td>
-                    <td>{formatDate(user.lastLoginAt)}</td>
-                    <td>
+                    <td data-label="Status"><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{userStatusLabels[user.status]}</span></td>
+                    <td data-label="Created">{new Date(user.createdAt).toLocaleDateString()}</td>
+                    <td data-label="Last login">{formatDate(user.lastLoginAt)}</td>
+                    <td data-label="Actions">
                       <RowActionMenu label={user.fullName} actions={actions} />
                     </td>
                   </tr>
@@ -1097,7 +1467,7 @@ export function UserManagement({
                     <td>{new Date(request.createdAt).toLocaleDateString()}</td>
                     <td>
                       <span className={`user-status user-status-${request.status.toLocaleLowerCase("en-US")}`}>
-                        {request.status.replaceAll("_", " ").toLocaleLowerCase("en-US")}
+                        {requestStatusLabels[request.status] ?? request.status}
                       </span>
                     </td>
                     <td>
@@ -1139,6 +1509,16 @@ export function UserManagement({
       !user.universityVicePresidentPosition &&
       user.status === "ACTIVE",
   );
+  const reassignablePositions =
+    options?.positions?.filter(
+      (position) =>
+        position.id !== activePosition?.id &&
+        position.isActive &&
+        !position.assignedUser,
+    ) ?? [];
+  const successionCandidates = users.filter(
+    (user) => user.status === "ACTIVE" && roleName(user) !== "Peace Forum President",
+  );
 
   return (
     <section className="user-management" aria-labelledby="users-title">
@@ -1156,6 +1536,33 @@ export function UserManagement({
           </p>
         </div>
         <div className="user-management-heading-actions">
+          <button
+            type="button"
+            className="user-secondary-button"
+            disabled={exporting}
+            onClick={() => void exportAccounts("csv")}
+            title="Download filtered accounts as CSV"
+          >
+            <Download size={14} aria-hidden="true" /> CSV
+          </button>
+          <button
+            type="button"
+            className="user-secondary-button"
+            disabled={exporting}
+            onClick={() => void exportAccounts("xlsx")}
+            title="Download filtered accounts as Excel"
+          >
+            <Download size={14} aria-hidden="true" /> Excel
+          </button>
+          <button
+            type="button"
+            className="user-secondary-button"
+            disabled={exporting}
+            onClick={() => void exportAccounts("pdf")}
+            title="Download filtered accounts as PDF"
+          >
+            <Download size={14} aria-hidden="true" /> PDF
+          </button>
           {managerRole === "Peace Forum President" ? (
             <Link className="user-primary-button" href="/dashboard/account-requests">
               <UserPlus size={16} aria-hidden="true" />
@@ -1185,6 +1592,7 @@ export function UserManagement({
               value={search}
               onChange={(event) => {
                 setSearch(event.target.value);
+                setPage(1);
               }}
               placeholder="Search name, username, or email"
               aria-label="Search users"
@@ -1195,6 +1603,7 @@ export function UserManagement({
             value={roleFilter}
             onChange={(event) => {
               setRoleFilter(event.target.value);
+              setPage(1);
             }}
           >
             <option value="">All roles</option>
@@ -1207,6 +1616,7 @@ export function UserManagement({
             value={campusFilter}
             onChange={(event) => {
               setCampusFilter(event.target.value);
+              setPage(1);
             }}
           >
             <option value="">All campuses</option>
@@ -1219,13 +1629,15 @@ export function UserManagement({
             value={statusFilter}
             onChange={(event) => {
               setStatusFilter(event.target.value);
+              setPage(1);
             }}
           >
             <option value="">All statuses</option>
             <option value="ACTIVE">Active</option>
-            <option value="INACTIVE">Inactive</option>
+            <option value="INACTIVE">Deactivated</option>
             <option value="SUSPENDED">Suspended</option>
             <option value="LOCKED">Locked</option>
+            <option value="ARCHIVED">Archived</option>
           </select>
           <button
             type="button"
@@ -1253,6 +1665,18 @@ export function UserManagement({
               <span>
                 {(options?.positions?.length ?? 0)} position{(options?.positions?.length ?? 0) === 1 ? "" : "s"}
               </span>
+              <button
+                type="button"
+                className="user-secondary-button"
+                onClick={() => {
+                  setError("");
+                  setSuccessionUserId("");
+                  setSuccessionReason("");
+                  setPositionPanel("succession");
+                }}
+              >
+                Transfer presidency
+              </button>
             </header>
             <div className="user-table-wrap">
               <table className="user-table">
@@ -1285,6 +1709,18 @@ export function UserManagement({
                         onSelect: () => openPositionPanel(position, "assign"),
                         disabled:
                           !position.isActive || Boolean(position.assignedUser),
+                      },
+                      {
+                        label: "Reassign vice president",
+                        onSelect: () => openPositionPanel(position, "reassign"),
+                        disabled:
+                          !position.assignedUser ||
+                          !(options?.positions ?? []).some(
+                            (candidate) =>
+                              candidate.id !== position.id &&
+                              candidate.isActive &&
+                              !candidate.assignedUser,
+                          ),
                       },
                       {
                         label: "Change position title",
@@ -1361,6 +1797,39 @@ export function UserManagement({
         ) : null}
       </div>
 
+      <div className="user-pagination" aria-label="Account pagination">
+        <span>
+          {sortedUsers.length === 0
+            ? "No accounts"
+            : `Showing ${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, sortedUsers.length)} of ${totalUsers || sortedUsers.length}`}
+        </span>
+        <div className="user-pagination-controls">
+          <button
+            type="button"
+            className="user-secondary-button"
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            disabled={currentPage <= 1}
+            aria-label="Previous page"
+          >
+            <ChevronLeft aria-hidden="true" size={15} />
+            Previous
+          </button>
+          <span>
+            Page {currentPage} of {totalPages}
+          </span>
+          <button
+            type="button"
+            className="user-secondary-button"
+            onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+            disabled={currentPage >= totalPages}
+            aria-label="Next page"
+          >
+            Next
+            <ChevronRight aria-hidden="true" size={15} />
+          </button>
+        </div>
+      </div>
+
       {createOpen ? (
         <Dialog
           title="Create leadership account"
@@ -1377,7 +1846,7 @@ export function UserManagement({
               <label>Username<input required minLength={3} maxLength={60} pattern="[A-Za-z0-9._-]+" value={createForm.username} onChange={(event) => setCreateField("username", event.target.value)} autoComplete="off" /></label>
               <label>Email address<input required type="email" maxLength={254} value={createForm.email} onChange={(event) => setCreateField("email", event.target.value)} autoComplete="email" /></label>
               <label>Phone number<input type="tel" maxLength={32} value={createForm.phoneNumber} onChange={(event) => setCreateField("phoneNumber", event.target.value)} autoComplete="tel" /></label>
-              <label>Role<select required value={createForm.roleId} onChange={(event) => { setCreateField("roleId", event.target.value); setCreateField("positionId", ""); }}>{provisionableRoles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
+              <label>Role<select required value={createForm.roleId} onChange={(event) => { setCreateField("roleId", event.target.value); setCreateField("positionId", ""); setCreateField("campusId", ""); }}>{provisionableRoles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
               {positionRequired ? (
                 <label>
                   University Vice President position
@@ -1390,9 +1859,24 @@ export function UserManagement({
                   </select>
                 </label>
               ) : null}
-              <label>Campus assignment<select value={createForm.campusId} onChange={(event) => setCreateField("campusId", event.target.value)}><option value="">No campus assignment</option>{options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name} ({campus.code})</option>)}</select></label>
-              <label>Temporary password<input required type="password" minLength={6} maxLength={12} value={createForm.password} onChange={(event) => setCreateField("password", event.target.value)} autoComplete="new-password" /></label>
-              <label>Confirm temporary password<input required type="password" minLength={6} maxLength={12} value={createForm.passwordConfirmation} onChange={(event) => setCreateField("passwordConfirmation", event.target.value)} autoComplete="new-password" /></label>
+              <label>
+                Campus Assignment
+                {universityWideRoleNames.has(selectedRoleName) ? (
+                  <>
+                    <span className="user-required-note">This role serves all campuses</span>
+                    <select disabled value=""><option value="">All Campuses</option></select>
+                  </>
+                ) : (
+                  <select value={createForm.campusId} onChange={(event) => setCreateField("campusId", event.target.value)}>
+                    <CampusOptions
+                      campuses={options?.campuses ?? []}
+                      emptyLabel={campusSpecificRoleNames.has(selectedRoleName) ? "Select a campus" : "All Campuses"}
+                    />
+                  </select>
+                )}
+              </label>
+              <label>Temporary password<PasswordInput required minLength={6} maxLength={12} value={createForm.password} onChange={(event) => setCreateField("password", event.target.value)} autoComplete="new-password" /></label>
+              <label>Confirm temporary password<PasswordInput required minLength={6} maxLength={12} value={createForm.passwordConfirmation} onChange={(event) => setCreateField("passwordConfirmation", event.target.value)} autoComplete="new-password" /></label>
             </div>
             <div className="user-password-generate"><button type="button" onClick={() => {
               const generated = generatePassword();
@@ -1489,6 +1973,52 @@ export function UserManagement({
         </Dialog>
       ) : null}
 
+      {positionPanel === "reassign" && activePosition ? (
+        <Dialog title="Reassign vice president" onClose={closePositionPanel}>
+          <form className="user-form" onSubmit={submitPositionReassignment}>
+            <p className="user-dialog-copy">
+              Move {activePosition.assignedUser?.fullName ?? "the current vice president"} from
+              &quot;{activePosition.title}&quot; to a vacant active position. Both position
+              histories retain the change.
+            </p>
+            <label>Destination position<select required value={reassignToPositionId} onChange={(event) => setReassignToPositionId(event.target.value)}>
+              <option value="">Select a position</option>
+              {reassignablePositions.map((position) => (
+                <option value={position.id} key={position.id}>{position.title}</option>
+              ))}
+            </select></label>
+            {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+            <div className="user-dialog-actions">
+              <button type="button" className="user-secondary-button" onClick={closePositionPanel}>Cancel</button>
+              <button type="submit" className="user-primary-button" disabled={busy || !reassignToPositionId}>{busy ? "Reassigning…" : "Reassign"}</button>
+            </div>
+          </form>
+        </Dialog>
+      ) : null}
+
+      {positionPanel === "succession" ? (
+        <Dialog title="Transfer Peace Forum Presidency" onClose={closePositionPanel}>
+          <form className="user-form" onSubmit={submitPresidentSuccession}>
+            <p className="user-dialog-copy">
+              Transfer the exclusive Peace Forum President role to an active account. The
+              previous president is deactivated and all approval/audit history is preserved.
+            </p>
+            <label>Successor<select required value={successionUserId} onChange={(event) => setSuccessionUserId(event.target.value)}>
+              <option value="">Select an active account</option>
+              {successionCandidates.map((user) => (
+                <option value={user.id} key={user.id}>{user.fullName} (@{user.username})</option>
+              ))}
+            </select></label>
+            <label>Reason<textarea required minLength={8} maxLength={1000} value={successionReason} onChange={(event) => setSuccessionReason(event.target.value)} /></label>
+            {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+            <div className="user-dialog-actions">
+              <button type="button" className="user-secondary-button" onClick={closePositionPanel}>Cancel</button>
+              <button type="submit" className="user-primary-button" disabled={busy || !successionUserId || successionReason.trim().length < 8}>{busy ? "Transferring…" : "Transfer presidency"}</button>
+            </div>
+          </form>
+        </Dialog>
+      ) : null}
+
       {positionPanel === "history" && activePosition ? (
         <Dialog title="Position history" onClose={closePositionPanel}>
           <div className="user-detail-content">
@@ -1558,10 +2088,37 @@ export function UserManagement({
           <form className="user-form" onSubmit={submitUser}>
             <div className="user-form-grid">
               <label>Full name<input required minLength={2} maxLength={160} value={form.fullName} onChange={(event) => setField("fullName", event.target.value)} autoComplete="name" /></label>
-              <label>Username<input value={activeUser?.username ?? ""} readOnly /></label>
+              <label>
+                Username
+                <input
+                  required={systemAdministrator}
+                  minLength={3}
+                  maxLength={64}
+                  pattern="[A-Za-z0-9._-]+"
+                  value={form.username}
+                  onChange={(event) => setField("username", event.target.value)}
+                  readOnly={!systemAdministrator}
+                  autoComplete="off"
+                />
+              </label>
               <label>Email address<input required type="email" maxLength={254} value={form.email} onChange={(event) => setField("email", event.target.value)} autoComplete="email" /></label>
               <label>Phone number<input type="tel" maxLength={32} value={form.phoneNumber} onChange={(event) => setField("phoneNumber", event.target.value)} autoComplete="tel" /></label>
-              <label>Campus assignment{unitRequired ? <span className="user-required-note">Required for this role</span> : null}<select required={unitRequired} value={form.campusId} onChange={(event) => setField("campusId", event.target.value)}><option value="">No campus assignment</option>{options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name} ({campus.code})</option>)}</select></label>
+              <label>
+                Campus assignment
+                {editUserUniversityWide ? (
+                  <>
+                    <span className="user-required-note">This role serves all campuses</span>
+                    <select disabled value=""><option value="">All Campuses</option></select>
+                  </>
+                ) : (
+                  <>
+                    {unitRequired ? <span className="user-required-note">Required for this role</span> : null}
+                    <select required={unitRequired} value={form.campusId} onChange={(event) => setField("campusId", event.target.value)}>
+                      <CampusOptions campuses={options?.campuses ?? []} emptyLabel="All Campuses" />
+                    </select>
+                  </>
+                )}
+              </label>
               {unitRequired ? (
                 <label>Organizational unit<select required value={form.organizationalUnitId} onChange={(event) => setField("organizationalUnitId", event.target.value)}><option value="">Select a unit</option>{options?.organizationalUnits.map((unit) => <option value={unit.id} key={unit.id}>{unit.name}</option>)}</select></label>
               ) : panel === "edit" && form.organizationalUnitId ? (
@@ -1572,6 +2129,36 @@ export function UserManagement({
             <div className="user-dialog-actions">
               <button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button>
               <button type="submit" className="user-primary-button" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+            </div>
+          </form>
+        </Dialog>
+      ) : null}
+
+      {panel === "username" && activeUser ? (
+        <Dialog title="Change username" onClose={closePanel}>
+          <form className="user-form" onSubmit={submitUsernameChange}>
+            <p className="user-dialog-copy">
+              Change the sign-in username for {activeUser.fullName}. Usernames are
+              case-insensitive and must be unique across accounts and pending requests.
+            </p>
+            <label>
+              New username
+              <input
+                required
+                minLength={3}
+                maxLength={64}
+                pattern="[A-Za-z0-9._-]+"
+                value={form.username}
+                onChange={(event) => setField("username", event.target.value)}
+                autoComplete="off"
+              />
+            </label>
+            {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+            <div className="user-dialog-actions">
+              <button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button>
+              <button type="submit" className="user-primary-button" disabled={busy}>
+                {busy ? "Saving…" : "Change username"}
+              </button>
             </div>
           </form>
         </Dialog>
@@ -1656,7 +2243,7 @@ export function UserManagement({
             {delegationOpen ? (
               <form className="user-delegation-form" onSubmit={grantDelegation}>
                 <h4>Grant campus delegation</h4>
-                <label>Campus<select required value={delegationCampusId} onChange={(event) => setDelegationCampusId(event.target.value)}><option value="">Select a campus</option>{options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name}</option>)}</select></label>
+                <label>Campus<select required value={delegationCampusId} onChange={(event) => setDelegationCampusId(event.target.value)}><CampusOptions campuses={options?.campuses ?? []} emptyLabel="Select a campus" /></select></label>
                 <label>Starts at<input required type="datetime-local" value={delegationStartsAt} onChange={(event) => setDelegationStartsAt(event.target.value)} /></label>
                 <label>Ends at<input required type="datetime-local" value={delegationEndsAt} onChange={(event) => setDelegationEndsAt(event.target.value)} /></label>
                 {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
@@ -1686,8 +2273,8 @@ export function UserManagement({
         <Dialog title="Reset account password" onClose={closePanel}>
           <form className="user-form" onSubmit={submitPasswordReset}>
             <p className="user-dialog-copy">All existing sessions for {activeUser.fullName} will be revoked. The user must change this password at their next login.</p>
-            <label>New temporary password<input required type="password" minLength={6} maxLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} autoComplete="new-password" /></label>
-            <label>Confirm temporary password<input required type="password" minLength={6} maxLength={12} value={resetConfirmation} onChange={(event) => setResetConfirmation(event.target.value)} autoComplete="new-password" /></label>
+            <label>New temporary password<PasswordInput required minLength={6} maxLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} autoComplete="new-password" /></label>
+            <label>Confirm temporary password<PasswordInput required minLength={6} maxLength={12} value={resetConfirmation} onChange={(event) => setResetConfirmation(event.target.value)} autoComplete="new-password" /></label>
             <div className="user-password-generate"><button type="button" onClick={() => {
               const generated = generatePassword();
               setResetPassword(generated);
@@ -1696,6 +2283,29 @@ export function UserManagement({
             {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
             <div className="user-dialog-actions"><button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button><button type="submit" className="user-primary-button" disabled={busy}>{busy ? "Resetting…" : "Reset password"}</button></div>
           </form>
+        </Dialog>
+      ) : null}
+
+      {resetTokenResult ? (
+        <Dialog title="Password reset token" onClose={() => setResetTokenResult(null)}>
+          <div className="user-form">
+            <p className="user-dialog-copy">
+              Give this one-time token to @{resetTokenResult.username}. It expires at{" "}
+              {new Date(resetTokenResult.expiresAt).toLocaleString()} and can be entered at{" "}
+              <a href="/reset-password">/reset-password</a>.
+            </p>
+            <label>One-time token<textarea readOnly rows={4} value={resetTokenResult.token} onFocus={(event) => event.currentTarget.select()} /></label>
+            <div className="user-dialog-actions">
+              <button
+                type="button"
+                className="user-secondary-button"
+                onClick={() => void navigator.clipboard.writeText(resetTokenResult.token)}
+              >
+                Copy token
+              </button>
+              <button type="button" className="user-primary-button" onClick={() => setResetTokenResult(null)}>Done</button>
+            </div>
+          </div>
         </Dialog>
       ) : null}
     </section>

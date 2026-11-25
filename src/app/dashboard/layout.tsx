@@ -16,6 +16,9 @@ export default async function DashboardLayout({
   if (session.user.mustChangePassword) {
     redirect("/change-password");
   }
+  if (session.user.customFieldsPending) {
+    redirect("/complete-profile");
+  }
 
   return (
     <DashboardShell

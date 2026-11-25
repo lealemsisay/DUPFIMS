@@ -10,6 +10,7 @@ export type AppSession = {
     email: string | null;
     name: string;
     mustChangePassword: boolean;
+    customFieldsPending: boolean;
     roles: string[];
     permissions: string[];
   };

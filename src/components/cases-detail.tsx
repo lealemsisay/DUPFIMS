@@ -1,0 +1,1089 @@
+"use client";
+
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Download,
+  FileText,
+  History,
+  Paperclip,
+  Search,
+  ShieldAlert,
+  UserCheck,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+
+// ─────────────────────────── Types ───────────────────────────
+
+type CaseStatus =
+  | "REGISTERED"
+  | "UNDER_REVIEW"
+  | "INVESTIGATION_IN_PROGRESS"
+  | "PENDING_ACTION"
+  | "REFERRED"
+  | "RESOLVED"
+  | "REOPENED"
+  | "ARCHIVED";
+
+type CaseEvidence = {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  createdAt: string;
+  uploadedBy: { id: string; fullName: string } | null;
+};
+
+type CaseInvestigator = {
+  userId: string;
+  assignedAt: string;
+  user: { id: string; fullName: string; username: string };
+  assignedBy: { id: string; fullName: string } | null;
+};
+
+type CaseHistoryEntry = {
+  id: string;
+  action: string;
+  detail: unknown;
+  actor: string;
+  createdAt: string;
+};
+
+type CaseStudent = {
+  id: string;
+  studentId: string;
+  fullName: string;
+  phoneNumber: string | null;
+  department: string | null;
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+};
+
+type CaseDetail = {
+  id: string;
+  caseNumber: string;
+  status: CaseStatus;
+  caseType: string;
+  description: string;
+  notes: string | null;
+  location: string;
+  incidentDate: string;
+  reportedBy: string;
+  reportedByPhone: string | null;
+  findings: string | null;
+  decision: string | null;
+  reopenReason: string | null;
+  assignedAt: string | null;
+  resolvedAt: string | null;
+  student: CaseStudent;
+  campus: { id: string; name: string; code: string } | null;
+  createdBy: { id: string; fullName: string } | null;
+  updatedBy: { id: string; fullName: string } | null;
+  evidence: CaseEvidence[];
+  investigators: CaseInvestigator[];
+  history: CaseHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+type UserSearchResult = {
+  id: string;
+  fullName: string;
+  username: string;
+  roles: Array<{ role: { name: string } }>;
+};
+
+// ─────────────────────────── Constants ───────────────────────────
+
+const statusLabels: Record<CaseStatus, string> = {
+  REGISTERED: "Registered",
+  UNDER_REVIEW: "Under Review",
+  INVESTIGATION_IN_PROGRESS: "Investigation in Progress",
+  PENDING_ACTION: "Pending Action",
+  REFERRED: "Referred",
+  RESOLVED: "Resolved",
+  REOPENED: "Reopened",
+  ARCHIVED: "Archived",
+};
+
+const statusClass: Record<CaseStatus, string> = {
+  REGISTERED: "cases-status-registered",
+  UNDER_REVIEW: "cases-status-under-review",
+  INVESTIGATION_IN_PROGRESS: "cases-status-investigation",
+  PENDING_ACTION: "cases-status-pending-action",
+  REFERRED: "cases-status-referred",
+  RESOLVED: "cases-status-resolved",
+  REOPENED: "cases-status-reopened",
+  ARCHIVED: "cases-status-archived",
+};
+
+const historyActionLabels: Record<string, string> = {
+  CASE_REGISTERED: "Case Registered",
+  CASE_VIEWED: "Case Viewed",
+  CASE_UPDATED: "Case Updated",
+  CASE_STATUS_CHANGED: "Status Changed",
+  EVIDENCE_ADDED: "Evidence Added",
+  FINDINGS_RECORDED: "Findings Recorded",
+  DECISION_RECORDED: "Decision Recorded",
+  INVESTIGATORS_ASSIGNED: "Investigators Assigned",
+};
+
+const allStatuses: CaseStatus[] = [
+  "REGISTERED",
+  "UNDER_REVIEW",
+  "INVESTIGATION_IN_PROGRESS",
+  "PENDING_ACTION",
+  "REFERRED",
+  "RESOLVED",
+  "REOPENED",
+  "ARCHIVED",
+];
+
+// ─────────────────────────── Helpers ───────────────────────────
+
+async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { credentials: "include", ...init });
+  const data = (await response.json()) as T & { error?: string };
+  if (!response.ok) throw new Error((data as { error?: string }).error ?? "The request could not be completed.");
+  return data;
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
+function formatDate(iso: string) {
+  return new Date(iso).toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+function formatDateTime(iso: string) {
+  return new Date(iso).toLocaleString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// ─────────────────────────── Status Badge ───────────────────────────
+
+function StatusBadge({ status }: { status: CaseStatus }) {
+  return (
+    <span className={`cases-status-badge ${statusClass[status] ?? "cases-status-registered"}`}>
+      {statusLabels[status] ?? status.replaceAll("_", " ")}
+    </span>
+  );
+}
+
+// ─────────────────────────── Main Component ───────────────────────────
+
+type Tab = "overview" | "investigation" | "evidence" | "history";
+
+export function CasesDetail({
+  caseId,
+  canManage,
+}: {
+  caseId: string;
+  canManage: boolean;
+}) {
+  const [caseData, setCaseData] = useState<CaseDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const [tab, setTab] = useState<Tab>("overview");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(undefined);
+    try {
+      const data = await apiJson<CaseDetail>(`/api/cases/${caseId}`);
+      setCaseData(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load case.");
+    } finally {
+      setLoading(false);
+    }
+  }, [caseId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) {
+    return (
+      <div style={{ padding: 40, fontFamily: "Arial, Helvetica, sans-serif", color: "var(--muted)", textAlign: "center" }}>
+        <Clock size={28} style={{ opacity: 0.3, display: "block", margin: "0 auto 10px" }} />
+        Loading case…
+      </div>
+    );
+  }
+
+  if (error || !caseData) {
+    return (
+      <div style={{ padding: 40, fontFamily: "Arial, Helvetica, sans-serif", textAlign: "center" }}>
+        <ShieldAlert size={28} style={{ opacity: 0.3, display: "block", margin: "0 auto 10px" }} />
+        <p style={{ color: "var(--muted)", marginBottom: 14 }}>{error ?? "Case not found."}</p>
+        <Link href="/dashboard/cases" style={{ color: "var(--du-green)", textDecoration: "underline", fontSize: 13 }}>
+          ← Back to Cases
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <section className="module-page" style={{ maxWidth: 1100, fontFamily: "Arial, Helvetica, sans-serif" }}>
+      {/* ── Header ── */}
+      <div className="dashboard-welcome" style={{ marginBottom: 20 }}>
+        <div style={{ flex: 1 }}>
+          <div style={{ marginBottom: 6 }}>
+            <Link
+              href="/dashboard/cases"
+              style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--muted)", textDecoration: "none" }}
+            >
+              <ArrowLeft size={13} /> Back to Cases
+            </Link>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, color: "#263d35" }}>
+              {caseData.caseNumber}
+            </h1>
+            <StatusBadge status={caseData.status} />
+          </div>
+          <p style={{ margin: "6px 0 0", color: "var(--muted)", fontSize: 13 }}>
+            {caseData.student.fullName} · {caseData.caseType} · {formatDate(caseData.incidentDate)}
+          </p>
+        </div>
+      </div>
+
+      {/* ── Notices ── */}
+      {notice && (
+        <div style={{ border: "1px solid #a7d8b8", background: "#f0faf4", color: "#166534", borderRadius: 4, padding: "10px 12px", fontSize: 13, marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          {notice}
+          <button type="button" onClick={() => setNotice(undefined)} style={{ background: "none", border: "none", cursor: "pointer", color: "inherit" }}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* ── Tab bar ── */}
+      <div className="case-tab-bar">
+        {(["overview", "investigation", "evidence", "history"] as Tab[]).map((t) => (
+          <button
+            key={t}
+            type="button"
+            className={`case-tab${tab === t ? " is-active" : ""}`}
+            onClick={() => setTab(t)}
+          >
+            {t === "overview" && <FileText size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
+            {t === "investigation" && <UserCheck size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
+            {t === "evidence" && <Paperclip size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
+            {t === "history" && <History size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
+            {t.charAt(0).toUpperCase() + t.slice(1)}
+            {t === "evidence" && caseData.evidence.length > 0 && (
+              <span style={{ marginLeft: 6, background: "var(--du-green)", color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 10 }}>
+                {caseData.evidence.length}
+              </span>
+            )}
+            {t === "history" && (
+              <span style={{ marginLeft: 6, background: "#e5e7eb", color: "#374151", borderRadius: 10, padding: "1px 7px", fontSize: 10 }}>
+                {caseData.history.length}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* ── Tab content ── */}
+      {tab === "overview" && (
+        <OverviewTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
+      )}
+      {tab === "investigation" && (
+        <InvestigationTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
+      )}
+      {tab === "evidence" && (
+        <EvidenceTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
+      )}
+      {tab === "history" && (
+        <HistoryTab history={caseData.history} />
+      )}
+    </section>
+  );
+}
+
+// ─────────────────────────── Overview Tab ───────────────────────────
+
+function OverviewTab({
+  caseData,
+  canManage,
+  onUpdated,
+}: {
+  caseData: CaseDetail;
+  canManage: boolean;
+  onUpdated: (msg: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [caseType, setCaseType] = useState(caseData.caseType);
+  const [description, setDescription] = useState(caseData.description);
+  const [incidentDate, setIncidentDate] = useState(caseData.incidentDate.substring(0, 10));
+  const [location, setLocation] = useState(caseData.location);
+  const [reportedBy, setReportedBy] = useState(caseData.reportedBy);
+  const [reportedByPhone, setReportedByPhone] = useState(caseData.reportedByPhone ?? "");
+  const [notes, setNotes] = useState(caseData.notes ?? "");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+
+  async function handleSave(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setSaveError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseType: caseType.trim() || "General",
+          description: description.trim(),
+          incidentDate,
+          location: location.trim(),
+          reportedBy: reportedBy.trim(),
+          reportedByPhone: reportedByPhone.trim() || null,
+          notes: notes.trim() || null,
+        }),
+      });
+      setEditing(false);
+      onUpdated("Case details updated successfully.");
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to save changes.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const fieldStyle: React.CSSProperties = {
+    width: "100%",
+    border: "1px solid var(--line)",
+    borderRadius: 4,
+    padding: "8px 10px",
+    fontSize: 13,
+    fontFamily: "Arial, Helvetica, sans-serif",
+    boxSizing: "border-box",
+  };
+  const labelStyle: React.CSSProperties = {
+    display: "block",
+    marginBottom: 4,
+    fontSize: 11,
+    fontWeight: 700,
+    textTransform: "uppercase",
+    letterSpacing: "0.05em",
+    color: "var(--muted)",
+    fontFamily: "Arial, Helvetica, sans-serif",
+  };
+  const valueStyle: React.CSSProperties = {
+    fontSize: 14,
+    color: "#263d35",
+    fontFamily: "Arial, Helvetica, sans-serif",
+  };
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, alignItems: "start" }}>
+      {/* Student info card */}
+      <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 18 }}>
+        <h3 style={{ margin: "0 0 14px", fontSize: 13, fontWeight: 700, color: "#344a40", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+          Student Information
+        </h3>
+        <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "10px 16px", margin: 0 }}>
+          {[
+            ["Full Name", caseData.student.fullName],
+            ["Student ID", caseData.student.studentId],
+            ["Phone", caseData.student.phoneNumber ?? "—"],
+            ["Department", caseData.student.department ?? "—"],
+            ["Block", caseData.student.block ?? "—"],
+            ["Dormitory", caseData.student.dormitory ?? "—"],
+            ["Room", caseData.student.room ?? "—"],
+            ["Campus", caseData.campus?.name ?? "—"],
+          ].map(([k, v]) => (
+            <div key={k} style={{ display: "contents" }}>
+              <dt style={{ ...labelStyle, margin: 0, alignSelf: "center" }}>{k}</dt>
+              <dd style={{ ...valueStyle, margin: 0, fontWeight: k === "Full Name" || k === "Student ID" ? 600 : 400 }}>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+
+      {/* Case info card */}
+      <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 18 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: "#344a40", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+            Case Details
+          </h3>
+          {canManage && !editing && (
+            <button type="button" className="user-secondary-button" style={{ fontSize: 12, minHeight: 30 }} onClick={() => setEditing(true)}>
+              Edit
+            </button>
+          )}
+        </div>
+
+        {editing ? (
+          <form onSubmit={(e) => void handleSave(e)}>
+            {saveError && (
+              <div className="user-alert is-error" style={{ marginBottom: 12 }}>{saveError}</div>
+            )}
+            <div style={{ marginBottom: 12 }}>
+              <label style={labelStyle}>Case Type</label>
+              <input type="text" value={caseType} onChange={(e) => setCaseType(e.target.value)} style={fieldStyle} />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <label style={labelStyle}>Description <span style={{ color: "#c0392b" }}>*</span></label>
+              <textarea value={description} onChange={(e) => setDescription(e.target.value)} required rows={3} style={{ ...fieldStyle, resize: "vertical" }} />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <label style={labelStyle}>Incident Date <span style={{ color: "#c0392b" }}>*</span></label>
+              <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required style={fieldStyle} />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
+              <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} required style={fieldStyle} />
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+              <div>
+                <label style={labelStyle}>Reported By <span style={{ color: "#c0392b" }}>*</span></label>
+                <input type="text" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} required style={fieldStyle} />
+              </div>
+              <div>
+                <label style={labelStyle}>Reporter Phone</label>
+                <input type="tel" value={reportedByPhone} onChange={(e) => setReportedByPhone(e.target.value)} style={fieldStyle} />
+              </div>
+            </div>
+            <div style={{ marginBottom: 14 }}>
+              <label style={labelStyle}>Notes</label>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} style={{ ...fieldStyle, resize: "vertical" }} />
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="user-secondary-button" onClick={() => setEditing(false)} disabled={saving} style={{ fontSize: 12 }}>Cancel</button>
+              <button type="submit" className="user-primary-button" disabled={saving} style={{ fontSize: 12 }}>{saving ? "Saving…" : "Save Changes"}</button>
+            </div>
+          </form>
+        ) : (
+          <dl style={{ margin: 0 }}>
+            {[
+              ["Case ID", caseData.caseNumber],
+              ["Case Type", caseData.caseType],
+              ["Incident Date", formatDate(caseData.incidentDate)],
+              ["Location", caseData.location],
+              ["Reported By", caseData.reportedBy + (caseData.reportedByPhone ? ` (${caseData.reportedByPhone})` : "")],
+              ["Registered By", caseData.createdBy?.fullName ?? "—"],
+              ["Last Updated By", caseData.updatedBy?.fullName ?? "—"],
+              ["Created", formatDateTime(caseData.createdAt)],
+            ].map(([k, v]) => (
+              <div key={k} style={{ marginBottom: 10 }}>
+                <dt style={labelStyle}>{k}</dt>
+                <dd style={{ ...valueStyle, margin: 0, fontWeight: k === "Case ID" ? 600 : 400, fontFamily: k === "Case ID" ? "monospace" : undefined }}>{v}</dd>
+              </div>
+            ))}
+            {caseData.description && (
+              <div style={{ marginBottom: 10 }}>
+                <dt style={labelStyle}>Description</dt>
+                <dd style={{ ...valueStyle, margin: 0, whiteSpace: "pre-wrap" }}>{caseData.description}</dd>
+              </div>
+            )}
+            {caseData.notes && (
+              <div style={{ marginBottom: 10 }}>
+                <dt style={labelStyle}>Notes</dt>
+                <dd style={{ ...valueStyle, margin: 0, color: "var(--muted)", whiteSpace: "pre-wrap" }}>{caseData.notes}</dd>
+              </div>
+            )}
+            {caseData.reopenReason && (
+              <div style={{ marginBottom: 10, padding: "8px 10px", background: "#fee2e2", border: "1px solid #fca5a5", borderRadius: 4 }}>
+                <dt style={{ ...labelStyle, color: "#991b1b" }}>Reopen Reason</dt>
+                <dd style={{ ...valueStyle, margin: 0, color: "#991b1b" }}>{caseData.reopenReason}</dd>
+              </div>
+            )}
+            {caseData.resolvedAt && (
+              <div style={{ marginBottom: 10 }}>
+                <dt style={labelStyle}>Resolved At</dt>
+                <dd style={{ ...valueStyle, margin: 0, color: "#166534" }}>{formatDateTime(caseData.resolvedAt)}</dd>
+              </div>
+            )}
+          </dl>
+        )}
+      </div>
+
+      {/* Findings / Decision cards (full width if present) */}
+      {(caseData.findings || caseData.decision) && (
+        <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+          {caseData.findings && (
+            <div style={{ border: "1px solid #dbeafe", borderRadius: 5, background: "#eff6ff", padding: 18 }}>
+              <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 700, color: "#1d4ed8", textTransform: "uppercase", letterSpacing: "0.05em" }}>Investigation Findings</h3>
+              <p style={{ margin: 0, fontSize: 14, color: "#1e3a5f", whiteSpace: "pre-wrap", fontFamily: "Arial, Helvetica, sans-serif" }}>{caseData.findings}</p>
+            </div>
+          )}
+          {caseData.decision && (
+            <div style={{ border: "1px solid #dcfce7", borderRadius: 5, background: "#f0fdf4", padding: 18 }}>
+              <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 700, color: "#166534", textTransform: "uppercase", letterSpacing: "0.05em" }}>Decision</h3>
+              <p style={{ margin: 0, fontSize: 14, color: "#15423e", whiteSpace: "pre-wrap", fontFamily: "Arial, Helvetica, sans-serif" }}>{caseData.decision}</p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────── Investigation Tab ───────────────────────────
+
+function InvestigationTab({
+  caseData,
+  canManage,
+  onUpdated,
+}: {
+  caseData: CaseDetail;
+  canManage: boolean;
+  onUpdated: (msg: string) => void;
+}) {
+  // Status change
+  const [newStatus, setNewStatus] = useState<CaseStatus>(caseData.status);
+  const [statusReason, setStatusReason] = useState("");
+  const [savingStatus, setSavingStatus] = useState(false);
+  const [statusError, setStatusError] = useState<string>();
+
+  // Findings
+  const [findings, setFindings] = useState(caseData.findings ?? "");
+  const [savingFindings, setSavingFindings] = useState(false);
+  const [findingsError, setFindingsError] = useState<string>();
+
+  // Decision
+  const [decision, setDecision] = useState(caseData.decision ?? "");
+  const [savingDecision, setSavingDecision] = useState(false);
+  const [decisionError, setDecisionError] = useState<string>();
+
+  // Investigators
+  const [invSearch, setInvSearch] = useState("");
+  const [invResults, setInvResults] = useState<UserSearchResult[]>([]);
+  const [invLoading, setInvLoading] = useState(false);
+  const [invShowDropdown, setInvShowDropdown] = useState(false);
+  const [selectedInvestigators, setSelectedInvestigators] = useState<UserSearchResult[]>(() =>
+    caseData.investigators.map((i) => ({
+      id: i.userId,
+      fullName: i.user.fullName,
+      username: i.user.username,
+      roles: [],
+    }))
+  );
+  const [savingInv, setSavingInv] = useState(false);
+  const [invError, setInvError] = useState<string>();
+  const invTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // ── Investigator search ──
+  useEffect(() => {
+    clearTimeout(invTimer.current);
+    if (invSearch.length < 2) {
+      setInvResults([]);
+      setInvShowDropdown(false);
+      return;
+    }
+    invTimer.current = setTimeout(async () => {
+      setInvLoading(true);
+      try {
+        const d = await apiJson<{ users?: UserSearchResult[] }>(`/api/users?search=${encodeURIComponent(invSearch)}&status=ACTIVE&pageSize=10`);
+        setInvResults(d.users ?? []);
+        setInvShowDropdown(true);
+      } catch {
+        setInvResults([]);
+      } finally {
+        setInvLoading(false);
+      }
+    }, 350);
+    return () => clearTimeout(invTimer.current);
+  }, [invSearch]);
+
+  async function saveStatus() {
+    if (newStatus === caseData.status) return;
+    if (newStatus === "REOPENED" && !statusReason.trim()) {
+      setStatusError("A reason is required to reopen a resolved case.");
+      return;
+    }
+    setSavingStatus(true);
+    setStatusError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: newStatus,
+          ...(statusReason.trim() ? { statusReason: statusReason.trim() } : {}),
+        }),
+      });
+      setStatusReason("");
+      onUpdated(`Status changed to ${statusLabels[newStatus]}.`);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : "Failed to change status.");
+    } finally {
+      setSavingStatus(false);
+    }
+  }
+
+  async function saveFindings() {
+    setSavingFindings(true);
+    setFindingsError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ findings: findings.trim() || null }),
+      });
+      onUpdated("Investigation findings saved.");
+    } catch (err) {
+      setFindingsError(err instanceof Error ? err.message : "Failed to save findings.");
+    } finally {
+      setSavingFindings(false);
+    }
+  }
+
+  async function saveDecision() {
+    setSavingDecision(true);
+    setDecisionError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: decision.trim() || null }),
+      });
+      onUpdated("Decision recorded.");
+    } catch (err) {
+      setDecisionError(err instanceof Error ? err.message : "Failed to save decision.");
+    } finally {
+      setSavingDecision(false);
+    }
+  }
+
+  async function saveInvestigators() {
+    setSavingInv(true);
+    setInvError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ investigatorIds: selectedInvestigators.map((i) => i.id) }),
+      });
+      onUpdated("Investigators updated.");
+    } catch (err) {
+      setInvError(err instanceof Error ? err.message : "Failed to update investigators.");
+    } finally {
+      setSavingInv(false);
+    }
+  }
+
+  const fieldStyle: React.CSSProperties = {
+    width: "100%",
+    border: "1px solid var(--line)",
+    borderRadius: 4,
+    padding: "8px 10px",
+    fontSize: 13,
+    fontFamily: "Arial, Helvetica, sans-serif",
+    boxSizing: "border-box",
+  };
+  const sectionStyle: React.CSSProperties = {
+    border: "1px solid var(--line)",
+    borderRadius: 5,
+    background: "#fff",
+    padding: 18,
+    marginBottom: 16,
+  };
+  const sectionTitle: React.CSSProperties = {
+    margin: "0 0 14px",
+    fontSize: 13,
+    fontWeight: 700,
+    color: "#344a40",
+    textTransform: "uppercase",
+    letterSpacing: "0.05em",
+    fontFamily: "Arial, Helvetica, sans-serif",
+  };
+
+  if (!canManage) {
+    return (
+      <div style={{ ...sectionStyle, color: "var(--muted)", fontSize: 14, textAlign: "center", padding: 40 }}>
+        <UserCheck size={28} style={{ opacity: 0.3, display: "block", margin: "0 auto 10px" }} />
+        You do not have permission to manage case investigations.
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {/* ── Status change ── */}
+      <div style={sectionStyle}>
+        <h3 style={sectionTitle}>Change Status</h3>
+        {statusError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{statusError}</div>}
+        <div style={{ display: "flex", gap: 10, alignItems: "flex-start", flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 200px" }}>
+            <label style={{ display: "block", fontSize: 12, marginBottom: 4, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>New Status</label>
+            <select
+              value={newStatus}
+              onChange={(e) => { setNewStatus(e.target.value as CaseStatus); setStatusError(undefined); }}
+              style={{ ...fieldStyle, maxWidth: 280 }}
+            >
+              {allStatuses.map((s) => (
+                <option key={s} value={s}>{statusLabels[s]}</option>
+              ))}
+            </select>
+          </div>
+          {newStatus === "REOPENED" && (
+            <div style={{ flex: "1 1 300px" }}>
+              <label style={{ display: "block", fontSize: 12, marginBottom: 4, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>Reopen Reason <span style={{ color: "#c0392b" }}>*</span></label>
+              <input type="text" value={statusReason} onChange={(e) => setStatusReason(e.target.value)} style={fieldStyle} placeholder="Why is this case being reopened?" />
+            </div>
+          )}
+        </div>
+        <div style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="user-primary-button"
+            onClick={() => void saveStatus()}
+            disabled={savingStatus || newStatus === caseData.status}
+            style={{ fontSize: 12 }}
+          >
+            {savingStatus ? "Saving…" : "Update Status"}
+          </button>
+          {newStatus === caseData.status && (
+            <span style={{ marginLeft: 10, fontSize: 12, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
+              Current status: <strong>{statusLabels[caseData.status]}</strong>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* ── Investigators ── */}
+      <div style={sectionStyle}>
+        <h3 style={sectionTitle}>Assigned Investigators</h3>
+        {invError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{invError}</div>}
+
+        {/* Selected investigators */}
+        <div style={{ marginBottom: 12 }}>
+          {selectedInvestigators.length === 0 ? (
+            <p style={{ fontSize: 13, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif", margin: 0 }}>No investigators assigned yet.</p>
+          ) : (
+            selectedInvestigators.map((inv) => (
+              <div key={inv.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 4, marginBottom: 6, fontSize: 13, fontFamily: "Arial, Helvetica, sans-serif" }}>
+                <UserCheck size={14} style={{ color: "var(--du-green)" }} />
+                <span style={{ flex: 1 }}><strong>{inv.fullName}</strong> <span style={{ color: "var(--muted)" }}>@{inv.username}</span></span>
+                <button type="button" onClick={() => setSelectedInvestigators((prev) => prev.filter((i) => i.id !== inv.id))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }}>
+                  <X size={14} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Search to add */}
+        <div style={{ position: "relative", maxWidth: 380 }}>
+          <label style={{ display: "block", fontSize: 12, marginBottom: 4, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>Add investigator</label>
+          <div style={{ position: "relative" }}>
+            <Search size={13} style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", color: "var(--muted)", pointerEvents: "none" }} />
+            <input
+              type="text"
+              value={invSearch}
+              onChange={(e) => setInvSearch(e.target.value)}
+              onFocus={() => invResults.length > 0 && setInvShowDropdown(true)}
+              onBlur={() => setTimeout(() => setInvShowDropdown(false), 150)}
+              placeholder="Search users by name or username…"
+              style={{ ...fieldStyle, paddingLeft: 30 }}
+              autoComplete="off"
+            />
+            {invLoading && <span style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", fontSize: 11, color: "var(--muted)" }}>Searching…</span>}
+          </div>
+          {invShowDropdown && (
+            <div className="case-student-lookup-dropdown">
+              {invResults
+                .filter((u) => !selectedInvestigators.some((i) => i.id === u.id))
+                .map((u) => (
+                  <div
+                    key={u.id}
+                    className="case-student-lookup-item"
+                    onMouseDown={() => {
+                      setSelectedInvestigators((prev) => [...prev, u]);
+                      setInvSearch("");
+                      setInvShowDropdown(false);
+                    }}
+                  >
+                    <strong>{u.fullName}</strong> <span style={{ color: "var(--muted)" }}>@{u.username}</span>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ marginTop: 14 }}>
+          <button type="button" className="user-primary-button" onClick={() => void saveInvestigators()} disabled={savingInv} style={{ fontSize: 12 }}>
+            {savingInv ? "Saving…" : "Save Investigators"}
+          </button>
+        </div>
+      </div>
+
+      {/* ── Findings ── */}
+      <div style={sectionStyle}>
+        <h3 style={sectionTitle}>Investigation Findings</h3>
+        {findingsError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{findingsError}</div>}
+        <textarea
+          value={findings}
+          onChange={(e) => setFindings(e.target.value)}
+          rows={5}
+          placeholder="Record investigation findings here…"
+          style={{ ...fieldStyle, resize: "vertical" }}
+        />
+        <div style={{ marginTop: 10 }}>
+          <button type="button" className="user-primary-button" onClick={() => void saveFindings()} disabled={savingFindings} style={{ fontSize: 12 }}>
+            {savingFindings ? "Saving…" : "Save Findings"}
+          </button>
+        </div>
+      </div>
+
+      {/* ── Decision ── */}
+      <div style={sectionStyle}>
+        <h3 style={sectionTitle}>Decision</h3>
+        {decisionError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{decisionError}</div>}
+        <textarea
+          value={decision}
+          onChange={(e) => setDecision(e.target.value)}
+          rows={5}
+          placeholder="Record the final decision here…"
+          style={{ ...fieldStyle, resize: "vertical" }}
+        />
+        <div style={{ marginTop: 10 }}>
+          <button type="button" className="user-primary-button" onClick={() => void saveDecision()} disabled={savingDecision} style={{ fontSize: 12 }}>
+            {savingDecision ? "Saving…" : "Save Decision"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────── Evidence Tab ───────────────────────────
+
+function EvidenceTab({
+  caseData,
+  canManage,
+  onUpdated,
+}: {
+  caseData: CaseDetail;
+  canManage: boolean;
+  onUpdated: (msg: string) => void;
+}) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [pendingFiles, setPendingFiles] = useState<Array<{ file: File; contentBase64: string }>>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string>();
+
+  async function handleFileSelect(files: FileList | null) {
+    if (!files) return;
+    const added: Array<{ file: File; contentBase64: string }> = [];
+    const errors: string[] = [];
+    for (const file of Array.from(files)) {
+      if (file.size > 5 * 1024 * 1024) {
+        errors.push(`"${file.name}" exceeds 5 MB.`);
+        continue;
+      }
+      const contentBase64 = await fileToBase64(file);
+      added.push({ file, contentBase64 });
+    }
+    if (errors.length) setUploadError(errors.join(" "));
+    setPendingFiles((prev) => [...prev, ...added].slice(0, 5));
+  }
+
+  async function handleUpload() {
+    if (pendingFiles.length === 0) return;
+    setUploading(true);
+    setUploadError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          evidence: pendingFiles.map((f) => ({
+            fileName: f.file.name,
+            mimeType: f.file.type,
+            contentBase64: f.contentBase64,
+          })),
+        }),
+      });
+      setPendingFiles([]);
+      onUpdated(`${pendingFiles.length} evidence file(s) uploaded.`);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div>
+      {/* Existing evidence */}
+      <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 18, marginBottom: 16 }}>
+        <h3 style={{ margin: "0 0 14px", fontSize: 13, fontWeight: 700, color: "#344a40", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Arial, Helvetica, sans-serif" }}>
+          Evidence Files ({caseData.evidence.length})
+        </h3>
+        {caseData.evidence.length === 0 ? (
+          <p style={{ color: "var(--muted)", fontSize: 14, fontFamily: "Arial, Helvetica, sans-serif", margin: 0 }}>No evidence files have been attached to this case.</p>
+        ) : (
+          caseData.evidence.map((ev) => (
+            <div key={ev.id} className="case-evidence-item">
+              <FileText size={18} style={{ color: "var(--du-green)", flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 13, color: "#263d35", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ev.fileName}</div>
+                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2, fontFamily: "Arial, Helvetica, sans-serif" }}>
+                  {formatBytes(ev.size)} · {ev.mimeType} · uploaded by {ev.uploadedBy?.fullName ?? "—"} on {formatDateTime(ev.createdAt)}
+                </div>
+              </div>
+              <a
+                href={`/api/cases/${caseData.id}/evidence/${ev.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="user-secondary-button"
+                style={{ textDecoration: "none", fontSize: 12, minHeight: 30, display: "inline-flex", alignItems: "center", gap: 4 }}
+              >
+                <Download size={12} /> Download
+              </a>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Upload section */}
+      {canManage && (
+        <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 18 }}>
+          <h3 style={{ margin: "0 0 14px", fontSize: 13, fontWeight: 700, color: "#344a40", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Arial, Helvetica, sans-serif" }}>
+            Upload New Evidence
+          </h3>
+          {uploadError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{uploadError}</div>}
+
+          {pendingFiles.map((pf, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 4, padding: "6px 10px", fontSize: 12, fontFamily: "Arial, Helvetica, sans-serif", marginBottom: 6 }}>
+              <Paperclip size={12} style={{ color: "var(--muted)" }} />
+              <span style={{ flex: 1 }}>{pf.file.name}</span>
+              <span style={{ color: "var(--muted)" }}>{formatBytes(pf.file.size)}</span>
+              <button type="button" onClick={() => setPendingFiles((prev) => prev.filter((_, j) => j !== i))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              style={{ display: "none" }}
+              onChange={(e) => void handleFileSelect(e.target.files)}
+            />
+            <button type="button" className="user-secondary-button" onClick={() => fileInputRef.current?.click()} style={{ fontSize: 12 }}>
+              <Paperclip size={13} /> Select Files
+            </button>
+            {pendingFiles.length > 0 && (
+              <button type="button" className="user-primary-button" onClick={() => void handleUpload()} disabled={uploading} style={{ fontSize: 12 }}>
+                {uploading ? "Uploading…" : `Upload ${pendingFiles.length} File${pendingFiles.length !== 1 ? "s" : ""}`}
+              </button>
+            )}
+          </div>
+          <p style={{ margin: "10px 0 0", fontSize: 11, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
+            Accepted: images (JPEG, PNG, GIF, WebP), videos (MP4, WebM), PDF, Word, Excel, plain text. Max 5 MB each, up to 5 files per upload.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────── History Tab ───────────────────────────
+
+function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  function toggle(id: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  if (history.length === 0) {
+    return (
+      <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 40, textAlign: "center", color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
+        <History size={28} style={{ opacity: 0.3, display: "block", margin: "0 auto 10px" }} />
+        No history entries yet.
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 18 }}>
+      <h3 style={{ margin: "0 0 14px", fontSize: 13, fontWeight: 700, color: "#344a40", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Arial, Helvetica, sans-serif" }}>
+        Case History ({history.length} entries)
+      </h3>
+      {history.map((entry) => {
+        const isOpen = expanded.has(entry.id);
+        const hasDetail = !!entry.detail && Object.keys(entry.detail as object).length > 0;
+        return (
+          <div key={entry.id} className="case-history-entry">
+            <div className="case-history-dot" style={{ marginTop: 3 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 600, fontSize: 13, color: "#263d35", fontFamily: "Arial, Helvetica, sans-serif" }}>
+                  {historyActionLabels[entry.action] ?? entry.action.replaceAll("_", " ")}
+                </span>
+                <span style={{ fontSize: 12, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
+                  by {entry.actor}
+                </span>
+                <span style={{ fontSize: 11, color: "#aab0b5", fontFamily: "Arial, Helvetica, sans-serif", marginLeft: "auto" }}>
+                  {formatDateTime(entry.createdAt)}
+                </span>
+              </div>
+              {hasDetail && (
+                <div style={{ marginTop: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => toggle(entry.id)}
+                    style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)", fontSize: 11, padding: 0, display: "flex", alignItems: "center", gap: 3, fontFamily: "Arial, Helvetica, sans-serif" }}
+                  >
+                    {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    {isOpen ? "Hide details" : "Show details"}
+                  </button>
+                  {isOpen && (
+                    <pre style={{ margin: "6px 0 0", fontSize: 11, color: "#52635a", background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 3, padding: "8px 10px", overflowX: "auto", fontFamily: "monospace" }}>
+                      {JSON.stringify(entry.detail, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

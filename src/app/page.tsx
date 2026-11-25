@@ -58,8 +58,8 @@ export default function Home() {
             <Image
               src="/images/dilla-university-logo.jpg"
               alt="Dilla University"
-              width={172}
-              height={217}
+              fill
+              sizes="(max-width: 820px) 136px, 160px"
               priority
             />
           </div>

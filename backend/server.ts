@@ -18,6 +18,22 @@ import { createAccountRequestRouter } from "./users/account-request-routes";
 import { createPositionRouter } from "./users/position-routes";
 import { createCampusRouter } from "./campuses/campus-routes";
 import { createNotificationRouter } from "./notifications/notification-routes";
+import { processNotificationOutbox } from "./notifications/notification-repository";
+import { createStudentRouter } from "./students/student-routes";
+import { createCaseRouter } from "./cases/case-routes";
+import { createCustomFieldRouter } from "./custom-fields/custom-field-routes";
+import { createReportRouter } from "./reports/report-routes";
+import { hasPendingRequiredFields } from "./custom-fields/custom-field-service";
+import {
+  LOGIN_LOCKOUT_MINUTES,
+  recordFailedLogin,
+  recordSuccessfulLogin,
+} from "./users/user-repository";
+import { passwordResetRedeemSchema } from "./users/user-validation";
+import {
+  PasswordResetError,
+  redeemPasswordResetToken,
+} from "./users/password-reset-service";
 
 // In test mode the test runner sets DATABASE_URL before this module loads,
 // so existing environment values are respected instead of being overridden.
@@ -160,6 +176,29 @@ function requirePasswordChanged(
   next();
 }
 
+async function requireCustomFields(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  try {
+    if (request.originalUrl.split("?")[0]?.startsWith("/api/custom-fields/me")) {
+      next();
+      return;
+    }
+    if (await hasPendingRequiredFields(request.authenticatedUser!.id)) {
+      response.status(403).json({
+        error: "Complete your registration details to continue.",
+        code: "CUSTOM_FIELDS_REQUIRED",
+      });
+      return;
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
 function requirePermission(permission: string) {
   return (request: Request, response: Response, next: NextFunction) => {
     const granted = request.authenticatedUser?.roles.some(({ permissions }) =>
@@ -182,7 +221,7 @@ function moduleNotImplemented(moduleName: string) {
 }
 
 app.disable("x-powered-by");
-app.use(express.json({ limit: "16kb" }));
+app.use(express.json({ limit: "40mb" }));
 
 app.get("/api/health", (_request, response) => {
   response.json({ ok: true });
@@ -210,21 +249,45 @@ app.post(
         take: 2,
       });
       const user = matches.length === 1 ? matches[0] : null;
-      if (
-        !user ||
-        user.status !== "ACTIVE" ||
-        !(await verifyPassword(parsed.data.password, user.passwordHash))
-      ) {
+      if (!user) {
         response.status(401).json({
           error: "The username or password is incorrect.",
         });
         return;
       }
 
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { lastLoginAt: new Date() },
-      });
+      if (user.lockedUntil && user.lockedUntil > new Date()) {
+        response.status(423).json({
+          error: "The account is temporarily locked after repeated failed sign-in attempts.",
+          retryAfterSeconds: LOGIN_LOCKOUT_MINUTES * 60,
+        });
+        return;
+      }
+
+      const lockExpired = user.status === "LOCKED" && Boolean(user.lockedUntil);
+      if (user.status !== "ACTIVE" && !lockExpired) {
+        response.status(401).json({
+          error: "The username or password is incorrect.",
+        });
+        return;
+      }
+
+      if (!(await verifyPassword(parsed.data.password, user.passwordHash))) {
+        const failed = await recordFailedLogin(user.id);
+        if (failed.locked) {
+          response.status(423).json({
+            error: "The account is temporarily locked after repeated failed sign-in attempts.",
+            retryAfterSeconds: LOGIN_LOCKOUT_MINUTES * 60,
+          });
+          return;
+        }
+        response.status(401).json({
+          error: "The username or password is incorrect.",
+        });
+        return;
+      }
+
+      await recordSuccessfulLogin(user.id, user.status);
 
       const token = randomBytes(32).toString("base64url");
       await prisma.userSession.create({
@@ -235,14 +298,37 @@ app.post(
         },
       });
       setSessionCookie(response, token);
+      const redirectTo = user.mustChangePassword
+        ? "/change-password"
+        : (await hasPendingRequiredFields(user.id))
+          ? "/complete-profile"
+          : "/dashboard";
       response.setHeader("Cache-Control", "no-store");
-      response.json({
-        ok: true,
-        redirectTo: user.mustChangePassword
-          ? "/change-password"
-          : "/dashboard",
-      });
+      response.json({ ok: true, redirectTo });
     } catch (error) {
+      next(error);
+    }
+  },
+);
+
+app.post(
+  "/api/auth/reset-password",
+  requireSameOrigin,
+  async (request, response, next) => {
+    const parsed = passwordResetRedeemSchema.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Invalid password reset request." });
+      return;
+    }
+    try {
+      await redeemPasswordResetToken(parsed.data.token, parsed.data.password);
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ ok: true });
+    } catch (error) {
+      if (error instanceof PasswordResetError) {
+        response.status(error.status).json({ error: error.message });
+        return;
+      }
       next(error);
     }
   },
@@ -268,25 +354,64 @@ app.post(
   },
 );
 
-app.get("/api/auth/session", requireSession, (request, response) => {
-  response.setHeader("Cache-Control", "private, no-store");
-  response.json({
-    user: {
-      id: request.authenticatedUser?.id,
-      username: request.authenticatedUser?.username,
-      email: request.authenticatedUser?.email,
-      name: request.authenticatedUser?.fullName,
-      mustChangePassword: request.authenticatedUser?.mustChangePassword,
-      roles: request.authenticatedUser?.roles.map(({ name }) => name) ?? [],
-      permissions: [
-        ...new Set(
-          request.authenticatedUser?.roles.flatMap(
-            ({ permissions }) => permissions,
-          ) ?? [],
-        ),
-      ],
-    },
-  });
+app.post(
+  "/api/auth/logout-all",
+  requireSameOrigin,
+  requireSession,
+  async (request, response, next) => {
+    try {
+      const userId = request.authenticatedUser!.id;
+      const revokedSessions = await prisma.$transaction(async (transaction) => {
+        const result = await transaction.userSession.deleteMany({
+          where: { userId },
+        });
+        await transaction.auditLog.create({
+          data: {
+            actorId: userId,
+            action: "USER_LOGGED_OUT_ALL_DEVICES",
+            entityType: "User",
+            entityId: userId,
+            detail: { revokedSessions: result.count },
+          },
+        });
+        return result.count;
+      });
+      clearSessionCookie(response);
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ ok: true, revokedSessions });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+app.get("/api/auth/session", requireSession, async (request, response, next) => {
+  try {
+    const customFieldsPending = await hasPendingRequiredFields(
+      request.authenticatedUser!.id,
+    );
+    response.setHeader("Cache-Control", "private, no-store");
+    response.json({
+      user: {
+        id: request.authenticatedUser?.id,
+        username: request.authenticatedUser?.username,
+        email: request.authenticatedUser?.email,
+        name: request.authenticatedUser?.fullName,
+        mustChangePassword: request.authenticatedUser?.mustChangePassword,
+        customFieldsPending,
+        roles: request.authenticatedUser?.roles.map(({ name }) => name) ?? [],
+        permissions: [
+          ...new Set(
+            request.authenticatedUser?.roles.flatMap(
+              ({ permissions }) => permissions,
+            ) ?? [],
+          ),
+        ],
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.post(
@@ -341,13 +466,27 @@ app.post(
         return;
       }
 
+      const redirectTo = (await hasPendingRequiredFields(request.authenticatedUser!.id))
+        ? "/complete-profile"
+        : "/dashboard";
       response.setHeader("Cache-Control", "no-store");
-      response.json({ ok: true, redirectTo: "/dashboard" });
+      response.json({ ok: true, redirectTo });
     } catch (error) {
       next(error);
     }
   },
 );
+
+app.use(
+  "/api/reports",
+  createReportRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
+);
+
+app.use("/api", requireCustomFields);
 
 app.use(
   "/api/user-directory",
@@ -358,10 +497,8 @@ app.use(
 );
 
 app.use(
-  "/api/account-requests",
-  createAccountRequestRouter({
-    requireSession,
-    requirePasswordChanged,
+  "/api/reports",
+  createReportRouter({
     requireSameOrigin,
   }),
 );
@@ -402,28 +539,41 @@ app.use(
   }),
 );
 
-app.get(
-  ["/api/students", "/api/students/:studentId"],
-  requireSession,
-  requirePasswordChanged,
-  requirePermission("student:read"),
-  moduleNotImplemented("Student management"),
+app.use(
+  "/api/reports",
+  createReportRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
 );
-app.use("/api/cases", requireSession, requirePasswordChanged);
-app.get(
-  ["/api/cases", "/api/cases/:caseId"],
-  requirePermission("case:read"),
-  moduleNotImplemented("Disciplinary case management"),
+
+app.use(
+  "/api/custom-fields",
+  createCustomFieldRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
 );
-app.post(
+
+app.use(
+  "/api/students",
+  createStudentRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireCustomFields,
+    requireSameOrigin,
+  }),
+);
+app.use(
   "/api/cases",
-  requirePermission("case:manage"),
-  moduleNotImplemented("Disciplinary case management"),
-);
-app.patch(
-  "/api/cases/:caseId",
-  requirePermission("case:manage"),
-  moduleNotImplemented("Disciplinary case management"),
+  createCaseRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireCustomFields,
+    requireSameOrigin,
+  }),
 );
 app.use("/api/information", requireSession, requirePasswordChanged);
 app.get(
@@ -508,8 +658,12 @@ if (process.env.NODE_ENV !== "test") {
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`DUPFIMS backend API listening on http://127.0.0.1:${port}`);
   });
+  const outboxTimer = setInterval(() => {
+    void processNotificationOutbox();
+  }, 60_000);
 
   async function shutdown() {
+    clearInterval(outboxTimer);
     server.close(async () => {
       await prisma.$disconnect();
       process.exit(0);

@@ -12,6 +12,7 @@ enum UserStatus {
   INACTIVE
   SUSPENDED
   LOCKED
+  ARCHIVED
 }
 
 enum AccountRequestStatus {
@@ -26,6 +27,12 @@ enum DisciplinaryCaseStatus {
   UNDER_REVIEW
   RESOLVED
   CLOSED
+  REGISTERED
+  INVESTIGATION_IN_PROGRESS
+  PENDING_ACTION
+  REFERRED
+  REOPENED
+  ARCHIVED
 }
 
 enum InformationStatus {
@@ -35,34 +42,71 @@ enum InformationStatus {
   ARCHIVED
 }
 
+enum StudentSex {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum CustomFieldType {
+  TEXT
+  NUMBER
+  DATE
+  SELECT
+}
+
+enum PublicReportStatus {
+  PENDING
+  IN_REVIEW
+  RESOLVED
+  REOPENED
+  ARCHIVED
+}
+
 model User {
-  id                  String                   @id @default(cuid())
-  username            String                   @unique
-  email               String?                  @unique
-  fullName            String
-  phoneNumber         String?
-  passwordHash        String
-  status              UserStatus               @default(ACTIVE)
-  mustChangePassword  Boolean                  @default(true)
-  isProtectedAccount  Boolean                  @default(false)
-  lastLoginAt         DateTime?
-  createdAt           DateTime                 @default(now())
-  updatedAt           DateTime                 @updatedAt
-  roles               UserRole[]
-  campuses            UserCampus[]
-  organizationalUnits UserOrganizationalUnit[]
-  notifications       Notification[]
-  sessions            UserSession[]
-  sentMessages        Message[]                @relation("MessageSender")
-  receivedMessages    Message[]                @relation("MessageRecipient")
-  submissions         InformationSubmission[]  @relation("SubmissionCreator")
-  auditEntries        AuditLog[]               @relation("AuditActor")
-  delegationsGiven    Delegation[]             @relation("DelegationGrantor")
-  delegationsReceived Delegation[]             @relation("DelegationDelegate")
-  submittedAccountRequests UserAccountRequest[]     @relation("AccountRequestSubmitter")
-  approvedAccountRequest  UserAccountRequest?       @relation("ApprovedAccount")
-  accountApprovalDecisions AccountRequestDecision[] @relation("AccountRequestApprover")
+  id                              String                           @id @default(cuid())
+  username                        String                           @unique
+  email                           String?                          @unique
+  fullName                        String
+  phoneNumber                     String?
+  passwordHash                    String
+  status                          UserStatus                       @default(ACTIVE)
+  mustChangePassword              Boolean                          @default(true)
+  isProtectedAccount              Boolean                          @default(false)
+  failedLoginAttempts             Int                              @default(0)
+  lockedUntil                     DateTime?
+  lastLoginAt                     DateTime?
+  createdAt                       DateTime                         @default(now())
+  updatedAt                       DateTime                         @updatedAt
+  roles                           UserRole[]
+  campuses                        UserCampus[]
+  organizationalUnits             UserOrganizationalUnit[]
+  notifications                   Notification[]
+  notificationOutbox              NotificationOutbox[]
+  passwordResetTokens             PasswordResetToken[]
+  sessions                        UserSession[]
+  sentMessages                    Message[]                        @relation("MessageSender")
+  receivedMessages                Message[]                        @relation("MessageRecipient")
+  submissions                     InformationSubmission[]          @relation("SubmissionCreator")
+  auditEntries                    AuditLog[]                       @relation("AuditActor")
+  delegationsGiven                Delegation[]                     @relation("DelegationGrantor")
+  delegationsReceived             Delegation[]                     @relation("DelegationDelegate")
+  submittedAccountRequests        UserAccountRequest[]             @relation("AccountRequestSubmitter")
+  approvedAccountRequest          UserAccountRequest?              @relation("ApprovedAccount")
+  accountApprovalDecisions        AccountRequestDecision[]         @relation("AccountRequestApprover")
   universityVicePresidentPosition UniversityVicePresidentPosition? @relation("UniversityVicePresidentAssignment")
+  studentRecords                  Student[]                        @relation("StudentAccount")
+  createdStudents                 Student[]                        @relation("StudentCreatedBy")
+  updatedStudents                 Student[]                        @relation("StudentUpdatedBy")
+  studentHistoryEntries           StudentHistory[]                 @relation("StudentHistoryActor")
+  createdCases                    DisciplinaryCase[]               @relation("CaseCreatedBy")
+  updatedCases                    DisciplinaryCase[]               @relation("CaseUpdatedBy")
+  caseHistoryEntries              CaseHistory[]                    @relation("CaseHistoryActor")
+  caseEvidenceUploads             CaseEvidence[]                   @relation("CaseEvidenceUploader")
+  caseInvestigations              CaseInvestigator[]               @relation("CaseInvestigatorUser")
+  caseAssignments                 CaseInvestigator[]               @relation("CaseInvestigatorAssigner")
+  createdCustomFields             RegistrationCustomField[]        @relation("CustomFieldCreatedBy")
+  customFieldAnswers              CustomFieldAnswer[]
 }
 
 model UniversityVicePresidentPosition {
@@ -92,14 +136,14 @@ model UserSession {
 }
 
 model Role {
-  id          String           @id @default(cuid())
-  name        String           @unique
-  description String?
-  isGlobal    Boolean          @default(false)
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
-  users       UserRole[]
-  permissions RolePermission[]
+  id              String               @id @default(cuid())
+  name            String               @unique
+  description     String?
+  isGlobal        Boolean              @default(false)
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  users           UserRole[]
+  permissions     RolePermission[]
   accountRequests UserAccountRequest[]
 }
 
@@ -111,11 +155,12 @@ model Permission {
 }
 
 model UserRole {
-  userId     String
-  roleId     String
-  assignedAt DateTime @default(now())
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  userId       String
+  roleId       String
+  exclusiveKey String?
+  assignedAt   DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role         Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
   @@id([userId, roleId])
   @@index([roleId])
@@ -163,40 +208,40 @@ model UserCampus {
 }
 
 model OrganizationalUnit {
-  id        String                   @id @default(cuid())
-  name      String                   @unique
-  parentId  String?
-  createdAt DateTime                 @default(now())
-  updatedAt DateTime                 @updatedAt
-  parent    OrganizationalUnit?      @relation("OrganizationalHierarchy", fields: [parentId], references: [id])
-  children  OrganizationalUnit[]     @relation("OrganizationalHierarchy")
-  members   UserOrganizationalUnit[]
+  id              String                   @id @default(cuid())
+  name            String                   @unique
+  parentId        String?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  parent          OrganizationalUnit?      @relation("OrganizationalHierarchy", fields: [parentId], references: [id])
+  children        OrganizationalUnit[]     @relation("OrganizationalHierarchy")
+  members         UserOrganizationalUnit[]
   accountRequests UserAccountRequest[]
 }
 
 model UserAccountRequest {
-  id                    String               @id @default(cuid())
-  requesterId           String
-  username              String
-  email                 String
-  fullName              String
-  phoneNumber           String?
-  passwordHash          String?
-  roleId                String
-  campusId              String?
-  organizationalUnitId  String?
-  status                AccountRequestStatus @default(PENDING_APPROVAL)
-  decisionReason        String?
-  approvedUserId        String?              @unique
-  createdAt             DateTime             @default(now())
-  updatedAt             DateTime             @updatedAt
-  decidedAt             DateTime?
-  requester             User                 @relation("AccountRequestSubmitter", fields: [requesterId], references: [id], onDelete: Restrict)
-  role                  Role                 @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  campus                Campus?              @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  organizationalUnit    OrganizationalUnit?  @relation(fields: [organizationalUnitId], references: [id], onDelete: Restrict)
-  approvedUser          User?                @relation("ApprovedAccount", fields: [approvedUserId], references: [id], onDelete: Restrict)
-  decisions             AccountRequestDecision[]
+  id                   String                   @id @default(cuid())
+  requesterId          String
+  username             String
+  email                String
+  fullName             String
+  phoneNumber          String?
+  passwordHash         String?
+  roleId               String
+  campusId             String?
+  organizationalUnitId String?
+  status               AccountRequestStatus     @default(PENDING_APPROVAL)
+  decisionReason       String?
+  approvedUserId       String?                  @unique
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+  decidedAt            DateTime?
+  requester            User                     @relation("AccountRequestSubmitter", fields: [requesterId], references: [id], onDelete: Restrict)
+  role                 Role                     @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  campus               Campus?                  @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  organizationalUnit   OrganizationalUnit?      @relation(fields: [organizationalUnitId], references: [id], onDelete: Restrict)
+  approvedUser         User?                    @relation("ApprovedAccount", fields: [approvedUserId], references: [id], onDelete: Restrict)
+  decisions            AccountRequestDecision[]
 
   @@index([requesterId, createdAt])
   @@index([status, createdAt])
@@ -206,14 +251,14 @@ model UserAccountRequest {
 }
 
 model AccountRequestDecision {
-  id        String            @id @default(cuid())
+  id        String             @id @default(cuid())
   requestId String
   actorId   String
   action    String
   reason    String
-  createdAt DateTime          @default(now())
+  createdAt DateTime           @default(now())
   request   UserAccountRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  actor     User              @relation("AccountRequestApprover", fields: [actorId], references: [id], onDelete: Restrict)
+  actor     User               @relation("AccountRequestApprover", fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([requestId, createdAt])
   @@index([actorId, createdAt])
@@ -231,34 +276,162 @@ model UserOrganizationalUnit {
 }
 
 model Student {
-  id        String             @id @default(cuid())
-  studentId String             @unique
-  fullName  String
-  campusId  String
-  createdAt DateTime           @default(now())
-  updatedAt DateTime           @updatedAt
-  campus    Campus             @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  cases     DisciplinaryCase[]
+  id           String             @id @default(cuid())
+  studentId    String             @unique
+  fullName     String
+  sex          StudentSex
+  phoneNumber  String?
+  campusId     String
+  department   String
+  program      String
+  batch        String?
+  academicYear String
+  yearOfStudy  Int?
+  block        String?
+  dormitory    String?
+  room         String?
+  userId       String?            @unique
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  campus       Campus             @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  user         User?              @relation("StudentAccount", fields: [userId], references: [id], onDelete: SetNull)
+  createdBy    User?              @relation("StudentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy    User?              @relation("StudentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  cases        DisciplinaryCase[]
+  history      StudentHistory[]
 
   @@unique([id, campusId])
   @@index([campusId])
   @@index([fullName])
+  @@index([department])
+  @@index([academicYear])
+  @@index([createdById])
+}
+
+model StudentHistory {
+  id        String   @id @default(cuid())
+  recordId  String
+  actorId   String?
+  action    String
+  detail    Json?
+  createdAt DateTime @default(now())
+  record    Student  @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  actor     User?    @relation("StudentHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recordId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model RegistrationCustomField {
+  id          String              @id @default(cuid())
+  name        String              @unique
+  label       String
+  type        CustomFieldType     @default(TEXT)
+  options     String[]
+  required    Boolean             @default(true)
+  isActive    Boolean             @default(true)
+  createdById String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  createdBy   User?               @relation("CustomFieldCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  answers     CustomFieldAnswer[]
+
+  @@index([isActive])
+}
+
+model CustomFieldAnswer {
+  id        String                  @id @default(cuid())
+  fieldId   String
+  userId    String
+  value     String
+  createdAt DateTime                @default(now())
+  updatedAt DateTime                @updatedAt
+  field     RegistrationCustomField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  user      User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldId, userId])
+  @@index([userId])
 }
 
 model DisciplinaryCase {
-  id         String                 @id @default(cuid())
-  caseNumber String                 @unique
-  studentId  String
-  campusId   String
-  status     DisciplinaryCaseStatus @default(OPEN)
-  summary    String
-  createdAt  DateTime               @default(now())
-  updatedAt  DateTime               @updatedAt
-  student    Student                @relation(fields: [studentId, campusId], references: [id, campusId], onDelete: Restrict)
-  campus     Campus                 @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  id              String                 @id @default(cuid())
+  caseNumber      String                 @unique
+  studentId       String
+  campusId        String
+  status          DisciplinaryCaseStatus @default(REGISTERED)
+  caseType        String                 @default("General")
+  summary         String
+  notes           String?
+  location        String                 @default("Not specified")
+  incidentDate    DateTime               @default(now())
+  reportedBy      String                 @default("Not specified")
+  reportedByPhone String?
+  findings        String?
+  decision        String?
+  reopenReason    String?
+  assignedAt      DateTime?
+  resolvedAt      DateTime?
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  student         Student                @relation(fields: [studentId, campusId], references: [id, campusId], onDelete: Restrict)
+  campus          Campus                 @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  createdBy       User?                  @relation("CaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy       User?                  @relation("CaseUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  history         CaseHistory[]
+  evidence        CaseEvidence[]
+  investigators   CaseInvestigator[]
 
   @@index([campusId, status])
   @@index([studentId])
+  @@index([caseType])
+  @@index([incidentDate])
+  @@index([createdById])
+}
+
+model CaseHistory {
+  id        String           @id @default(cuid())
+  caseId    String
+  actorId   String?
+  action    String
+  detail    Json?
+  createdAt DateTime         @default(now())
+  case      DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  actor     User?            @relation("CaseHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([caseId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model CaseEvidence {
+  id           String           @id @default(cuid())
+  caseId       String
+  fileName     String
+  mimeType     String
+  size         Int
+  data         Bytes
+  uploadedById String?
+  createdAt    DateTime         @default(now())
+  case         DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  uploadedBy   User?            @relation("CaseEvidenceUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([caseId, createdAt])
+}
+
+model CaseInvestigator {
+  caseId       String
+  userId       String
+  assignedById String?
+  assignedAt   DateTime         @default(now())
+  case         DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  user         User             @relation("CaseInvestigatorUser", fields: [userId], references: [id], onDelete: Restrict)
+  assignedBy   User?            @relation("CaseInvestigatorAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@id([caseId, userId])
+  @@index([userId])
 }
 
 model InformationSubmission {
@@ -283,11 +456,48 @@ model Notification {
   title       String
   message     String?
   readAt      DateTime?
+  outboxKey   String?   @unique
   createdAt   DateTime  @default(now())
   recipient   User      @relation(fields: [recipientId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
   @@index([recipientId, readAt])
+}
+
+enum NotificationOutboxStatus {
+  PENDING
+  FAILED
+  SENT
+}
+
+model NotificationOutbox {
+  id            String                   @id @default(cuid())
+  dedupeKey     String                   @unique
+  recipientId   String
+  title         String
+  message       String?
+  status        NotificationOutboxStatus @default(PENDING)
+  attempts      Int                      @default(0)
+  nextAttemptAt DateTime                 @default(now())
+  lastError     String?
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  processedAt   DateTime?
+  recipient     User                     @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
 }
 
 model Message {
@@ -326,18 +536,88 @@ model AuditLog {
 }
 
 model Delegation {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   grantorId  String
   delegateId String
   campusId   String
   startsAt   DateTime
   endsAt     DateTime
   revokedAt  DateTime?
-  createdAt  DateTime @default(now())
-  grantor    User     @relation("DelegationGrantor", fields: [grantorId], references: [id], onDelete: Restrict)
-  delegate   User     @relation("DelegationDelegate", fields: [delegateId], references: [id], onDelete: Restrict)
-  campus     Campus   @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  createdAt  DateTime  @default(now())
+  grantor    User      @relation("DelegationGrantor", fields: [grantorId], references: [id], onDelete: Restrict)
+  delegate   User      @relation("DelegationDelegate", fields: [delegateId], references: [id], onDelete: Restrict)
+  campus     Campus    @relation(fields: [campusId], references: [id], onDelete: Restrict)
 
   @@index([delegateId, campusId, startsAt, endsAt])
   @@index([grantorId])
+}
+
+model PublicReport {
+  id              String            @id @default(cuid())
+  referenceNumber String            @unique
+  studentId       String
+  fullName        String
+  phoneNumber     String?
+  campusId        String?
+   department     String?
+  problemDescription String
+  status          PublicReportStatus @default(PENDING)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  answers         ReportAnswer[]
+  attachments     ReportAttachment[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model ReportField {
+  id              String              @id @default(cuid())
+  label           String
+  description     String?
+  type            String              @default("TEXT")
+  isRequired      Boolean             @default(true)
+  isActive        Boolean             @default(true)
+  orderNumber     Int                 @default(0)
+  options         String[]            @default([])
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  answers         ReportAnswer[]
+
+  @@index([isActive])
+  @@index([type])
+}
+
+model ReportAnswer {
+  id        String            @id @default(cuid())
+  reportId  String
+  fieldId   String
+  studentId String
+  value     String
+  fileUrl   String?
+  createdAt DateTime        @default(now())
+
+  report    PublicReport      @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  field     ReportField       @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@unique([reportId, fieldId, studentId])
+  @@index([fieldId])
+  @@index([studentId])
+}
+
+model ReportAttachment {
+  id            String            @id @default(cuid())
+  reportId      String
+  fileName      String
+  mimeType      String
+  size          Int
+  data          Bytes
+  uploadedById  String?
+  createdAt     DateTime        @default(now())
+
+  report        PublicReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, createdAt])
 }

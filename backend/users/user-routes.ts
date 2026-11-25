@@ -12,29 +12,43 @@ import {
 import {
   UserManagementError,
   editManagedUser,
+  exportUsers,
   getManagedUserAudit,
   getManagementOptions,
   getUserDetails,
   getRepresentativeDelegations,
   grantRepresentativeDelegation,
   reassignManagedUser,
+  renameManagedUser,
   resetManagedUserPassword,
   requireUserDirectoryRole,
   requireUserManagerRole,
   revokeRepresentativeDelegation,
   searchUsers,
   setManagedUserStatus,
+  userExportHeaders,
 } from "./user-service";
 import {
   accountStatusSchema,
+  renameUserSchema,
   resetPasswordSchema,
   roleAssignmentSchema,
   updateUserSchema,
+  userExportQuerySchema,
   userListQuerySchema,
 } from "./user-validation";
 import { delegationSchema } from "./delegation-validation";
-import { provisionUserSchema } from "./provisioning-validation";
-import { provisionLeadershipAccount } from "./provisioning-service";
+import {
+  presidentSuccessionSchema,
+  provisionUserSchema,
+} from "./provisioning-validation";
+import {
+  provisionLeadershipAccount,
+  transferPeaceForumPresidency,
+} from "./provisioning-service";
+import { issuePasswordResetToken } from "./password-reset-service";
+import { createCsv, createWorkbook } from "../students/spreadsheet";
+import { createPdf } from "../students/pdf";
 
 type UserRouterMiddleware = {
   requireSession: RequestHandler;
@@ -94,6 +108,53 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
         _request.authenticatedUser?.roles ?? [],
       );
       response.json(await getManagementOptions(actorRole));
+    }),
+  );
+
+  router.get(
+    "/export",
+    route(async (request, response) => {
+      const parsed = userExportQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        invalidRequest(response);
+        return;
+      }
+      response.setHeader("Cache-Control", "private, no-store");
+      const actorRole = await requireUserManagerRole(
+        request.authenticatedUser?.roles ?? [],
+      );
+      const rows = await exportUsers(actorRole, parsed.data);
+      const format = parsed.data.format ?? "csv";
+      const stamp = new Date().toISOString().slice(0, 10);
+      if (format === "xlsx") {
+        response.json({
+          format,
+          fileName: `accounts-${stamp}.xlsx`,
+          contentType:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          contentBase64: createWorkbook(userExportHeaders, rows, "Accounts").toString("base64"),
+        });
+        return;
+      }
+      if (format === "pdf") {
+        const pdf = await createPdf("DUPFIMS Accounts Export", userExportHeaders, rows);
+        response.json({
+          format,
+          fileName: `accounts-${stamp}.pdf`,
+          contentType: "application/pdf",
+          contentBase64: pdf.toString("base64"),
+        });
+        return;
+      }
+      response.json({
+        format,
+        fileName: `accounts-${stamp}.csv`,
+        contentType: "text/csv; charset=utf-8",
+        contentBase64: Buffer.from(
+          createCsv(userExportHeaders, rows),
+          "utf8",
+        ).toString("base64"),
+      });
     }),
   );
 
@@ -223,6 +284,28 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
     }),
   );
 
+  router.patch(
+    "/:userId/username",
+    middleware.requireSameOrigin,
+    route(async (request, response) => {
+      const parsed = renameUserSchema.safeParse(request.body);
+      if (!parsed.success) {
+        invalidRequest(response, ["username"]);
+        return;
+      }
+      const actorRole = await requireUserManagerRole(
+        request.authenticatedUser?.roles ?? [],
+      );
+      const user = await renameManagedUser(
+        getActorId(request),
+        getUserId(request),
+        actorRole,
+        parsed.data,
+      );
+      response.json({ user });
+    }),
+  );
+
   router.put(
     "/:userId",
     middleware.requireSameOrigin,
@@ -314,6 +397,54 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
         parsed.data,
       );
       response.json({ user });
+    }),
+  );
+
+  router.post(
+    "/:userId/password-reset-token",
+    middleware.requireSameOrigin,
+    route(async (request, response) => {
+      const isSystemAdministrator = request.authenticatedUser?.roles.some(
+        ({ name, permissions }) =>
+          name === "System Administrator" && permissions.includes("users:manage"),
+      );
+      if (!isSystemAdministrator) {
+        response.status(403).json({
+          error: "Only the System Administrator can issue password reset tokens.",
+        });
+        return;
+      }
+      response.json({
+        reset: await issuePasswordResetToken(getActorId(request), getUserId(request)),
+      });
+    }),
+  );
+
+  router.post(
+    "/president-succession",
+    middleware.requireSameOrigin,
+    route(async (request, response) => {
+      const isSystemAdministrator = request.authenticatedUser?.roles.some(
+        ({ name, permissions }) =>
+          name === "System Administrator" && permissions.includes("users:manage"),
+      );
+      if (!isSystemAdministrator) {
+        response.status(403).json({
+          error: "Only the System Administrator can transfer the Peace Forum Presidency.",
+        });
+        return;
+      }
+      const parsed = presidentSuccessionSchema.safeParse(request.body);
+      if (!parsed.success) {
+        invalidRequest(response, ["successorUserId", "reason"]);
+        return;
+      }
+      response.json({
+        succession: await transferPeaceForumPresidency(
+          getActorId(request),
+          parsed.data,
+        ),
+      });
     }),
   );
 

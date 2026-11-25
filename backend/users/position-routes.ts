@@ -10,12 +10,14 @@ import {
   assignPosition,
   getPositionHistory,
   listPositions,
+  reassignPosition,
   setPositionStatus,
   updatePosition,
 } from "./provisioning-service";
 import {
   positionAssignmentSchema,
   positionDescriptionSchema,
+  positionReassignmentSchema,
   positionStatusSchema,
   positionTitleSchema,
   positionUpdateSchema,
@@ -170,6 +172,25 @@ export function createPositionRouter(middleware: PositionRouterMiddleware) {
       }
       response.json({
         position: await assignPosition(
+          getActorId(request),
+          getPositionId(request),
+          parsed.data,
+        ),
+      });
+    }),
+  );
+
+  router.post(
+    "/:positionId/reassign",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      const parsed = positionReassignmentSchema.safeParse(request.body);
+      if (!parsed.success) {
+        invalidRequest(response, ["toPositionId"]);
+        return;
+      }
+      response.json({
+        positions: await reassignPosition(
           getActorId(request),
           getPositionId(request),
           parsed.data,

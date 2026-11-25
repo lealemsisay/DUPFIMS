@@ -2,12 +2,15 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { config } from "dotenv";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { exclusiveRoleNames } from "../backend/users/assignable-roles";
 import { hashPassword } from "../src/lib/password";
 
 config({ path: resolve(process.cwd(), ".env"), override: true });
 config({ path: resolve(process.cwd(), "backend", ".env"), override: true });
 
 const prisma = new PrismaClient();
+
+const exclusiveRoles = new Set<string>(exclusiveRoleNames);
 
 const credentialSchema = z.object({
   fullName: z.string().trim().min(2).max(160),
@@ -136,7 +139,14 @@ async function createLeadershipAccount(
       passwordHash: await hashPassword(account.credential.password),
       status: "ACTIVE",
       mustChangePassword: true,
-      roles: { create: { role: { connect: { id: role.id } } } },
+      roles: {
+        create: {
+          role: { connect: { id: role.id } },
+          ...(exclusiveRoles.has(account.roleName)
+            ? { exclusiveKey: role.id }
+            : {}),
+        },
+      },
     },
     select: { id: true },
   });
@@ -191,6 +201,14 @@ async function provisionPresidentSuccession(
     );
   }
 
+  await transaction.userRole.delete({
+    where: {
+      userId_roleId: {
+        userId: incumbent.user.id,
+        roleId: role.id,
+      },
+    },
+  });
   const user = await transaction.user.create({
     data: {
       username: account.credential.username,
@@ -199,17 +217,14 @@ async function provisionPresidentSuccession(
       passwordHash: await hashPassword(account.credential.password),
       status: "ACTIVE",
       mustChangePassword: true,
-      roles: { create: { role: { connect: { id: role.id } } } },
-    },
-    select: { id: true },
-  });
-  await transaction.userRole.delete({
-    where: {
-      userId_roleId: {
-        userId: incumbent.user.id,
-        roleId: role.id,
+      roles: {
+        create: {
+          role: { connect: { id: role.id } },
+          exclusiveKey: role.id,
+        },
       },
     },
+    select: { id: true },
   });
   await transaction.user.update({
     where: { id: incumbent.user.id },

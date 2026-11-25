@@ -38,6 +38,8 @@ export default async function DashboardPage() {
       "Institutional overview of information authorized for your office.",
     "University Vice President":
       "University Vice President workspace and personal notification inbox.",
+    "President's Office Chairman":
+      "Chair leadership of the University President's office and authorized information.",
     "President's Office Staff":
       "Authorized office workflows and forwarded information.",
     "System Administrator":

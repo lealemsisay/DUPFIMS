@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import {
   Bell,
   Building2,
@@ -7,20 +7,18 @@ import {
   ClipboardList,
   FileText,
   Mail,
-  Settings,
   ShieldAlert,
   UsersRound,
 } from "lucide-react";
-import { redirect } from "next/navigation";
 import { UserManagement } from "@/components/user-management";
 import { CampusManagement } from "@/components/campus-management";
 import { AccountRequestWorkspace } from "@/components/account-request-workspace";
 import { AccountApprovalWorkspace } from "@/components/account-approval-workspace";
 import { NotificationsWorkspace } from "@/components/notifications-workspace";
 import { getAppSession } from "@/lib/backend-api";
+import { CasesList } from "@/components/cases-list";
 
 const modulePermissions: Record<string, string> = {
-  students: "student:read",
   cases: "case:read",
   information: "information:read",
   notifications: "notifications:read",
@@ -30,16 +28,10 @@ const modulePermissions: Record<string, string> = {
   "account-requests": "users:request",
   "account-approvals": "users:approve",
   campuses: "campuses:manage",
-  settings: "settings:manage",
-};
+  profile: "dashboard:read",
+} as const;
 
 const modules = {
-  students: {
-    title: "Student Management",
-    description:
-      "Student records, search, filters, and management actions will be available here.",
-    icon: UsersRound,
-  },
   cases: {
     title: "Disciplinary Case Management",
     description:
@@ -92,12 +84,6 @@ const modules = {
       "Campus records, assignments, and campus-management actions will be available here.",
     icon: Building2,
   },
-  settings: {
-    title: "University Settings",
-    description:
-      "University-wide system settings and configuration will be available here.",
-    icon: Settings,
-  },
   profile: {
     title: "My Profile",
     description:
@@ -117,27 +103,28 @@ export default async function DashboardModulePage({
 
   const session = await getAppSession();
   if (!session?.user.id) redirect("/");
-  const requiredPermission = modulePermissions[module];
+  const requiredPermission = modulePermissions[module as keyof typeof modulePermissions];
   if (requiredPermission && !session.user.permissions.includes(requiredPermission)) {
     notFound();
   }
 
-  if (module === "users") {
-    const managerRole = session.user.roles.find(
-      (role) =>
-        role === "System Administrator" || role === "Peace Forum President",
+  // ---------- CASES MODULE ----------
+  if (module === "cases") {
+    const canManage = session.user.permissions.includes("case:manage");
+    return (
+      <section className="module-page" aria-labelledby="module-title">
+        <div className="dashboard-welcome">
+          <div>
+            <h1 id="module-title">{page.title}</h1>
+            <p>Peace Forum Information Management System</p>
+          </div>
+        </div>
+        <CasesList canManage={canManage} />
+      </section>
     );
-    if (managerRole) return <UserManagement managerRole={managerRole} />;
-    return <AccountRequestWorkspace />;
   }
-  if (module === "account-requests") return <AccountRequestWorkspace />;
-  if (module === "account-approvals") {
-    if (!session.user.roles.includes("Peace Forum President")) notFound();
-    return <AccountApprovalWorkspace />;
-  }
-  if (module === "campuses") return <CampusManagement />;
-  if (module === "notifications") return <NotificationsWorkspace />;
 
+  // ---------- OTHER MODULES (placeholder) ----------
   const Icon = page.icon;
 
   return (

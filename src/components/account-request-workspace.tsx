@@ -3,6 +3,7 @@
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
+import { PasswordInput } from "./password-input";
 import { RowActionMenu } from "./row-action-menu";
 
 type UserOption = { id: string; name: string };
@@ -319,7 +320,7 @@ export function AccountRequestWorkspace() {
                     <td><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></td>
                     <td>{user.email ?? "—"}</td>
                     <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
-                    <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All campuses / not assigned"}</td>
+                    <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
                     <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
                   </tr>
                 ))}
@@ -359,8 +360,8 @@ export function AccountRequestWorkspace() {
                 {requiresUnit ? (
                   <label>Organizational unit<select required value={form.organizationalUnitId} onChange={(event) => setField("organizationalUnitId", event.target.value)}><option value="">Select a unit</option>{options?.organizationalUnits.map((unit) => <option value={unit.id} key={unit.id}>{unit.name}</option>)}</select></label>
                 ) : null}
-                <label>Initial password<input required type="password" minLength={6} maxLength={12} value={form.password} onChange={(event) => setField("password", event.target.value)} autoComplete="new-password" /><span className="user-field-hint">6–12 characters; stored only as a bcrypt hash. The user must change it at first login.</span></label>
-                <label>Confirm password<input required type="password" minLength={6} maxLength={12} value={form.confirmPassword} onChange={(event) => setField("confirmPassword", event.target.value)} autoComplete="new-password" /></label>
+                <label>Initial password<span className="user-field-hint">6–12 characters; stored only as a bcrypt hash. The user must change it at first login.</span><PasswordInput required minLength={6} maxLength={12} value={form.password} onChange={(event) => setField("password", event.target.value)} autoComplete="new-password" /></label>
+                <label>Confirm password<PasswordInput required minLength={6} maxLength={12} value={form.confirmPassword} onChange={(event) => setField("confirmPassword", event.target.value)} autoComplete="new-password" /></label>
                 <div className="user-password-generate"><button type="button" onClick={() => {
                   const generated = generatePassword();
                   setField("password", generated);

@@ -10,6 +10,10 @@ import {
   submitAccountRequest,
 } from "../backend/users/account-request-service";
 import { AccountRequestRepositoryError } from "../backend/users/account-request-repository";
+import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../backend/notifications/notification-repository";
 import { resetTestDatabase } from "./helpers/test-db";
 import {
   actorRolesFor,
@@ -23,6 +27,9 @@ let presidentId: string;
 let vicePresidentId: string;
 let secretaryId: string;
 let campusId: string;
+let chairmanId: string;
+let universityPresidentId: string;
+const universityVicePresidentIds: string[] = [];
 
 function requestInput(overrides: {
   username: string;
@@ -85,6 +92,36 @@ before(async () => {
     })
   ).id;
   campusId = (await createCampusFixture()).id;
+  chairmanId = (
+    await provisionLeadershipUser({
+      fullName: "President's Office Chairman",
+      username: "chairman",
+      email: "chairman@test.local",
+      roleName: "President's Office Chairman",
+    })
+  ).id;
+  universityPresidentId = (
+    await provisionLeadershipUser({
+      fullName: "University President",
+      username: "upresident",
+      email: "upresident@test.local",
+      roleName: "University President",
+    })
+  ).id;
+  for (let positionNumber = 1; positionNumber <= 5; positionNumber += 1) {
+    const position = await prisma.universityVicePresidentPosition.findFirstOrThrow({
+      where: { positionNumber },
+      select: { id: true },
+    });
+    const user = await provisionLeadershipUser({
+      fullName: `University Vice President ${positionNumber}`,
+      username: `universityvp${positionNumber}`,
+      email: `universityvp${positionNumber}@test.local`,
+      roleName: "University Vice President",
+      positionId: position.id,
+    });
+    universityVicePresidentIds.push(user.id);
+  }
 });
 
 after(async () => {
@@ -187,6 +224,63 @@ test("the Peace Forum President approves an account request and the account beco
     where: { recipientId: vicePresidentId, title: "Account request approved" },
   });
   assert.ok(requesterNotified, "the requester must be notified of the decision");
+
+  const approvalNotifications = await prisma.notification.findMany({
+    where: { title: "Account request approved" },
+    select: { recipientId: true },
+  });
+  const expectedRecipients = [
+    universityPresidentId,
+    ...universityVicePresidentIds,
+    chairmanId,
+    vicePresidentId,
+  ].sort();
+  assert.deepEqual(
+    approvalNotifications.map(({ recipientId }) => recipientId).sort(),
+    expectedRecipients,
+  );
+  assert.equal(approvalNotifications.length, expectedRecipients.length);
+});
+
+test("a second approval attempt cannot reprocess a decided request or duplicate notifications", async () => {
+  const decided = await prisma.userAccountRequest.findFirstOrThrow({
+    where: { username: "requestedrep" },
+    select: { id: true },
+  });
+  const before = {
+    notifications: await prisma.notification.count({
+      where: { title: "Account request approved" },
+    }),
+    decisions: await prisma.accountRequestDecision.count({
+      where: { requestId: decided.id },
+    }),
+    users: await prisma.user.count({ where: { username: "requestedrep" } }),
+  };
+
+  await assert.rejects(
+    () =>
+      decideRequest(decided.id, presidentId, true, {
+        decision: "APPROVED",
+        reason: "Duplicate approval attempt",
+      }),
+    (error: unknown) =>
+      error instanceof AccountRequestRepositoryError && error.status === 409,
+  );
+
+  assert.equal(
+    await prisma.notification.count({
+      where: { title: "Account request approved" },
+    }),
+    before.notifications,
+  );
+  assert.equal(
+    await prisma.accountRequestDecision.count({ where: { requestId: decided.id } }),
+    before.decisions,
+  );
+  assert.equal(
+    await prisma.user.count({ where: { username: "requestedrep" } }),
+    before.users,
+  );
 });
 
 test("the Peace Forum President rejects another account request and no account is created", async () => {
@@ -208,6 +302,26 @@ test("the Peace Forum President rejects another account request and no account i
     where: { recipientId: secretaryId, title: "Account request rejected" },
   });
   assert.ok(requesterNotified);
+
+  const decisionNotifications = await prisma.notification.findMany({
+    where: {
+      title: {
+        in: ["Account request rejected", "Account request returned for correction"],
+      },
+    },
+    select: { recipientId: true },
+  });
+  assert.deepEqual(
+    decisionNotifications.map(({ recipientId }) => recipientId),
+    [secretaryId],
+  );
+  assert.equal(
+    await prisma.notification.count({
+      where: { title: "Account request approved" },
+    }),
+    1 + universityVicePresidentIds.length + 1 + 1,
+    "rejecting a request must not send approval notifications",
+  );
 });
 
 test("the Peace Forum Vice President cannot approve account requests", async () => {
@@ -240,22 +354,6 @@ test("the Secretary cannot approve account requests", async () => {
 
 test("the System Administrator, University leadership, and office staff cannot approve ordinary account requests", async () => {
   await provisionLeadershipUser({
-    fullName: "University President",
-    username: "upresident",
-    email: "upresident@test.local",
-    roleName: "University President",
-  });
-  await provisionLeadershipUser({
-    fullName: "University Vice President",
-    username: "universityvp",
-    email: "universityvp@test.local",
-    roleName: "University Vice President",
-    positionId: (await prisma.universityVicePresidentPosition.findFirstOrThrow({
-      where: { positionNumber: 1 },
-      select: { id: true },
-    })).id,
-  });
-  await provisionLeadershipUser({
     fullName: "President's Office Staff",
     username: "officestaff",
     email: "officestaff@test.local",
@@ -265,8 +363,9 @@ test("the System Administrator, University leadership, and office staff cannot a
   for (const username of [
     "systemadmin",
     "upresident",
-    "universityvp",
+    ...universityVicePresidentIds.map((_, index) => `universityvp${index + 1}`),
     "officestaff",
+    "chairman",
   ]) {
     const roles = await actorRolesFor(username);
     assert.throws(
@@ -350,5 +449,85 @@ test("a returned request can be corrected and resubmitted", async () => {
   assert.deepEqual(
     decisions.map(({ action }) => action),
     ["SUBMITTED", "RETURNED_FOR_CORRECTION", "RESUBMITTED"],
+  );
+
+  const returnedNotifications = await prisma.notification.findMany({
+    where: { title: "Account request returned for correction" },
+    select: { recipientId: true },
+  });
+  assert.deepEqual(
+    returnedNotifications.map(({ recipientId }) => recipientId),
+    [secretaryId],
+  );
+  assert.equal(
+    await prisma.notification.count({
+      where: { title: "Account request approved" },
+    }),
+    1 + universityVicePresidentIds.length + 1 + 1,
+    "resubmitting a returned request must not send approval notifications",
+  );
+});
+
+test("the notification outbox deduplicates delivery", async () => {
+  const dedupeKey = `test:outbox:dedupe:${secretaryId}`;
+  for (let index = 0; index < 2; index += 1) {
+    await enqueueNotification(prisma, {
+      dedupeKey,
+      recipientId: secretaryId,
+      title: "Outbox deduplicate test",
+      message: "only once",
+    });
+  }
+
+  assert.equal(
+    await prisma.notificationOutbox.count({ where: { dedupeKey } }),
+    1,
+  );
+  const firstRun = await processNotificationOutbox();
+  assert.ok(firstRun.delivered >= 1);
+  await processNotificationOutbox();
+
+  const entry = await prisma.notificationOutbox.findUniqueOrThrow({
+    where: { dedupeKey },
+    select: { status: true, attempts: true },
+  });
+  assert.equal(entry.status, "SENT");
+  assert.equal(entry.attempts, 1);
+  assert.equal(
+    await prisma.notification.count({ where: { outboxKey: dedupeKey } }),
+    1,
+  );
+});
+
+test("failed notification outbox entries retry when due", async () => {
+  const dedupeKey = `test:outbox:retry:${secretaryId}`;
+  await enqueueNotification(prisma, {
+    dedupeKey,
+    recipientId: secretaryId,
+    title: "Outbox retry test",
+    message: "recovered",
+  });
+  await prisma.notificationOutbox.update({
+    where: { dedupeKey },
+    data: {
+      status: "FAILED",
+      attempts: 1,
+      lastError: "temporary delivery failure",
+      nextAttemptAt: new Date(Date.now() - 1000),
+    },
+  });
+
+  await processNotificationOutbox();
+
+  const entry = await prisma.notificationOutbox.findUniqueOrThrow({
+    where: { dedupeKey },
+    select: { status: true, attempts: true, lastError: true },
+  });
+  assert.equal(entry.status, "SENT");
+  assert.equal(entry.attempts, 2);
+  assert.equal(entry.lastError, null);
+  assert.equal(
+    await prisma.notification.count({ where: { outboxKey: dedupeKey } }),
+    1,
   );
 });

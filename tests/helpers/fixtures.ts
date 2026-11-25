@@ -6,7 +6,8 @@ export type ProvisionableRoleName =
   | "Peace Forum President"
   | "University President"
   | "University Vice President"
-  | "President's Office Staff";
+  | "President's Office Staff"
+  | "President's Office Chairman";
 
 export async function roleIdByName(name: string) {
   const role = await prisma.role.findUnique({

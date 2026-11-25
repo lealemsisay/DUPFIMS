@@ -1,0 +1,1064 @@
+"use client";
+
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  FileX2,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { RowActionMenu } from "./row-action-menu";
+
+// ─────────────────────────── Types ───────────────────────────
+
+type CaseStatus =
+  | "REGISTERED"
+  | "UNDER_REVIEW"
+  | "INVESTIGATION_IN_PROGRESS"
+  | "PENDING_ACTION"
+  | "REFERRED"
+  | "RESOLVED"
+  | "REOPENED"
+  | "ARCHIVED";
+
+type CaseStudent = {
+  id: string;
+  studentId: string;
+  fullName: string;
+  phoneNumber: string | null;
+  department: string | null;
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+};
+
+type CaseSummary = {
+  id: string;
+  caseNumber: string;
+  status: CaseStatus;
+  caseType: string;
+  description: string;
+  notes: string | null;
+  location: string;
+  incidentDate: string;
+  reportedBy: string;
+  reportedByPhone: string | null;
+  student: CaseStudent;
+  campus: { id: string; name: string; code: string } | null;
+  createdBy: { id: string; fullName: string } | null;
+  updatedBy: { id: string; fullName: string } | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type CaseListResponse = {
+  cases: CaseSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+};
+
+type StudentLookupResult = {
+  id: string;
+  studentId: string;
+  fullName: string;
+  phoneNumber: string | null;
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+  campus: { id: string; name: string; code: string } | null;
+};
+
+type CampusOption = { id: string; name: string; code: string };
+
+type SortKey = "incidentDate" | "caseNumber" | "fullName" | "studentId" | "status" | "createdAt";
+type SortDir = "asc" | "desc";
+
+type EvidenceFile = {
+  file: File;
+  fileName: string;
+  mimeType: string;
+  contentBase64: string;
+};
+
+const statusLabels: Record<CaseStatus, string> = {
+  REGISTERED: "Registered",
+  UNDER_REVIEW: "Under Review",
+  INVESTIGATION_IN_PROGRESS: "Investigation in Progress",
+  PENDING_ACTION: "Pending Action",
+  REFERRED: "Referred",
+  RESOLVED: "Resolved",
+  REOPENED: "Reopened",
+  ARCHIVED: "Archived",
+};
+
+const statusClass: Record<CaseStatus, string> = {
+  REGISTERED: "cases-status-registered",
+  UNDER_REVIEW: "cases-status-under-review",
+  INVESTIGATION_IN_PROGRESS: "cases-status-investigation",
+  PENDING_ACTION: "cases-status-pending-action",
+  REFERRED: "cases-status-referred",
+  RESOLVED: "cases-status-resolved",
+  REOPENED: "cases-status-reopened",
+  ARCHIVED: "cases-status-archived",
+};
+
+const allStatuses: Array<{ value: string; label: string }> = [
+  { value: "", label: "All statuses" },
+  { value: "ACTIVE", label: "Active (all open)" },
+  { value: "REGISTERED", label: "Registered" },
+  { value: "UNDER_REVIEW", label: "Under Review" },
+  { value: "INVESTIGATION_IN_PROGRESS", label: "Investigation in Progress" },
+  { value: "PENDING_ACTION", label: "Pending Action" },
+  { value: "REFERRED", label: "Referred" },
+  { value: "RESOLVED", label: "Resolved" },
+  { value: "REOPENED", label: "Reopened" },
+  { value: "ARCHIVED", label: "Archived" },
+];
+
+// ─────────────────────────── Helpers ───────────────────────────
+
+async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { credentials: "include", ...init });
+  const data = (await response.json()) as T & { error?: string };
+  if (!response.ok) throw new Error((data as { error?: string }).error ?? "The request could not be completed.");
+  return data;
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
+function formatDate(iso: string) {
+  return new Date(iso).toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+// ─────────────────────────── Status Badge ───────────────────────────
+
+function StatusBadge({ status }: { status: CaseStatus }) {
+  return (
+    <span className={`cases-status-badge ${statusClass[status] ?? "cases-status-registered"}`}>
+      {statusLabels[status] ?? status.replaceAll("_", " ")}
+    </span>
+  );
+}
+
+// ─────────────────────────── Sort Icon ───────────────────────────
+
+function SortIcon({ col, sort, dir }: { col: SortKey; sort: SortKey; dir: SortDir }) {
+  if (sort !== col) return <ArrowUpDown size={12} className="inline ml-1 opacity-30" />;
+  return dir === "asc"
+    ? <ArrowUp size={12} className="inline ml-1" style={{ color: "var(--du-green)" }} />
+    : <ArrowDown size={12} className="inline ml-1" style={{ color: "var(--du-green)" }} />;
+}
+
+// ─────────────────────────── Main Component ───────────────────────────
+
+export function CasesList({ canManage }: { canManage: boolean }) {
+  const router = useRouter();
+
+  // List state
+  const [data, setData] = useState<CaseListResponse>({
+    cases: [],
+    total: 0,
+    page: 1,
+    pageSize: 10,
+    pageCount: 1,
+  });
+  const [campuses, setCampuses] = useState<CampusOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+
+  // Filter state
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [campusId, setCampusId] = useState("");
+  const [status, setStatus] = useState("");
+  const [caseType, setCaseType] = useState("");
+  const [incidentFrom, setIncidentFrom] = useState("");
+  const [incidentTo, setIncidentTo] = useState("");
+  const [sort, setSort] = useState<SortKey>("incidentDate");
+  const [dir, setDir] = useState<SortDir>("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  // Form state
+  const [formOpen, setFormOpen] = useState(false);
+
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // ── Load campuses once ──
+  useEffect(() => {
+    apiJson<{ campuses?: CampusOption[] }>("/api/campuses")
+      .then((d) => setCampuses(d.campuses ?? []))
+      .catch(() => {/* campuses may not be accessible to all */});
+  }, []);
+
+  // ── Debounce search ──
+  useEffect(() => {
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      setSearch(searchInput);
+      setPage(1);
+    }, 400);
+    return () => clearTimeout(searchTimer.current);
+  }, [searchInput]);
+
+  // ── Load cases ──
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(undefined);
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(page));
+      qs.set("pageSize", String(pageSize));
+      qs.set("sort", sort);
+      qs.set("direction", dir);
+      if (search) qs.set("search", search);
+      if (campusId) qs.set("campusId", campusId);
+      if (status) qs.set("status", status);
+      if (caseType) qs.set("caseType", caseType);
+      if (incidentFrom) qs.set("incidentFrom", incidentFrom);
+      if (incidentTo) qs.set("incidentTo", incidentTo);
+      const result = await apiJson<CaseListResponse>(`/api/cases?${qs.toString()}`);
+      setData(result);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load cases.");
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, sort, dir, search, campusId, status, caseType, incidentFrom, incidentTo]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // ── Sorting ──
+  function handleSort(col: SortKey) {
+    if (sort === col) {
+      setDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSort(col);
+      setDir("desc");
+    }
+    setPage(1);
+  }
+
+  // ── Clear filters ──
+  function clearFilters() {
+    setSearchInput("");
+    setSearch("");
+    setCampusId("");
+    setStatus("");
+    setCaseType("");
+    setIncidentFrom("");
+    setIncidentTo("");
+    setPage(1);
+  }
+
+  const hasFilters = !!(search || campusId || status || caseType || incidentFrom || incidentTo);
+
+  return (
+    <div>
+      {/* ── Toolbar ── */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginBottom: 16,
+          flexWrap: "wrap",
+        }}
+      >
+        {/* Search */}
+        <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
+          <Search
+            size={15}
+            style={{
+              position: "absolute",
+              left: 10,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: "var(--muted)",
+              pointerEvents: "none",
+            }}
+          />
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Search name, ID, phone, case number…"
+            style={{
+              width: "100%",
+              paddingLeft: 32,
+              paddingRight: 10,
+              paddingTop: 8,
+              paddingBottom: 8,
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              fontSize: 13,
+              fontFamily: "Arial, Helvetica, sans-serif",
+              outline: "none",
+            }}
+          />
+        </div>
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {/* Campus filter */}
+          {campuses.length > 0 && (
+            <select
+              value={campusId}
+              onChange={(e) => { setCampusId(e.target.value); setPage(1); }}
+              style={{
+                border: "1px solid var(--line)",
+                borderRadius: 4,
+                padding: "7px 10px",
+                fontSize: 12,
+                fontFamily: "Arial, Helvetica, sans-serif",
+                color: campusId ? "#263d35" : "var(--muted)",
+                background: "#fff",
+              }}
+            >
+              <option value="">All campuses</option>
+              {campuses.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          )}
+
+          {/* Status filter */}
+          <select
+            value={status}
+            onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 10px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+              color: status ? "#263d35" : "var(--muted)",
+              background: "#fff",
+            }}
+          >
+            {allStatuses.map((s) => (
+              <option key={s.value} value={s.value}>{s.label}</option>
+            ))}
+          </select>
+
+          {/* Case type filter */}
+          <input
+            type="text"
+            value={caseType}
+            onChange={(e) => { setCaseType(e.target.value); setPage(1); }}
+            placeholder="Case type…"
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 10px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+              width: 110,
+            }}
+          />
+
+          {/* Date range */}
+          <input
+            type="date"
+            value={incidentFrom}
+            onChange={(e) => { setIncidentFrom(e.target.value); setPage(1); }}
+            title="Incident from"
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 8px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+            }}
+          />
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>–</span>
+          <input
+            type="date"
+            value={incidentTo}
+            onChange={(e) => { setIncidentTo(e.target.value); setPage(1); }}
+            title="Incident to"
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 8px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+            }}
+          />
+
+          {/* Clear filters */}
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              title="Clear filters"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                border: "1px solid var(--line)",
+                borderRadius: 4,
+                padding: "7px 10px",
+                fontSize: 12,
+                background: "#fff",
+                color: "var(--muted)",
+                cursor: "pointer",
+              }}
+            >
+              <X size={12} /> Clear
+            </button>
+          )}
+
+          {/* Refresh */}
+          <button
+            type="button"
+            onClick={() => void load()}
+            title="Refresh"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 10px",
+              background: "#fff",
+              color: "var(--muted)",
+              cursor: "pointer",
+            }}
+          >
+            <RefreshCw size={14} />
+          </button>
+
+          {/* Register case button */}
+          {canManage && (
+            <button
+              type="button"
+              className="user-primary-button"
+              onClick={() => setFormOpen((o) => !o)}
+            >
+              <Plus size={15} />
+              {formOpen ? "Cancel" : "Register Case"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* ── Notices ── */}
+      {notice && (
+        <div className="user-alert" style={{ borderColor: "#a7d8b8", background: "#f0faf4", color: "#166534", marginBottom: 14 }}>
+          {notice}
+          <button type="button" onClick={() => setNotice(undefined)} style={{ float: "right", background: "none", border: "none", cursor: "pointer", color: "inherit" }}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="user-alert is-error" style={{ marginBottom: 14 }}>
+          {error}
+          <button type="button" onClick={() => void load()} style={{ marginLeft: 10, textDecoration: "underline", background: "none", border: "none", cursor: "pointer", color: "inherit", fontSize: 12 }}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* ── Case Registration Form ── */}
+      {canManage && formOpen && (
+        <RegisterCaseForm
+          onSuccess={(msg) => {
+            setFormOpen(false);
+            setNotice(msg);
+            void load();
+          }}
+          onCancel={() => setFormOpen(false)}
+        />
+      )}
+
+      {/* ── Table ── */}
+      <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 5, background: "#fff" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, fontFamily: "Arial, Helvetica, sans-serif" }}>
+          <thead>
+            <tr style={{ background: "#f7faf8", borderBottom: "2px solid var(--line)" }}>
+              {/* Full Name */}
+              <th
+                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
+                onClick={() => handleSort("fullName")}
+              >
+                Full Name <SortIcon col="fullName" sort={sort} dir={dir} />
+              </th>
+              {/* Student ID */}
+              <th
+                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
+                onClick={() => handleSort("studentId")}
+              >
+                Student ID <SortIcon col="studentId" sort={sort} dir={dir} />
+              </th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Phone</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Case Description</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Notes</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Block</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Dorm / Room</th>
+              {/* Case ID */}
+              <th
+                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
+                onClick={() => handleSort("caseNumber")}
+              >
+                Case ID <SortIcon col="caseNumber" sort={sort} dir={dir} />
+              </th>
+              {/* Incident Date */}
+              <th
+                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
+                onClick={() => handleSort("incidentDate")}
+              >
+                Incident Date <SortIcon col="incidentDate" sort={sort} dir={dir} />
+              </th>
+              {/* Status */}
+              <th
+                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
+                onClick={() => handleSort("status")}
+              >
+                Status <SortIcon col="status" sort={sort} dir={dir} />
+              </th>
+              <th style={{ padding: "10px 12px", textAlign: "center", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              Array.from({ length: 5 }).map((_, i) => (
+                <tr key={i} style={{ borderBottom: "1px solid var(--line)" }}>
+                  {Array.from({ length: 11 }).map((__, j) => (
+                    <td key={j} style={{ padding: "12px 12px" }}>
+                      <div style={{ height: 14, background: "#f0f0f0", borderRadius: 3, width: j === 3 ? "80%" : "60%", animation: "pulse 1.5s infinite" }} />
+                    </td>
+                  ))}
+                </tr>
+              ))
+            ) : data.cases.length === 0 ? (
+              <tr>
+                <td colSpan={11} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                    <FileX2 size={36} style={{ opacity: 0.3 }} />
+                    <span style={{ fontSize: 14 }}>
+                      {hasFilters ? "No cases match the current filters." : "No disciplinary cases have been registered yet."}
+                    </span>
+                    {hasFilters && (
+                      <button type="button" onClick={clearFilters} className="user-secondary-button" style={{ fontSize: 12 }}>
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              data.cases.map((c) => (
+                <tr
+                  key={c.id}
+                  style={{ borderBottom: "1px solid var(--line)" }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f9fbf9")}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = "")}
+                >
+                  <td style={{ padding: "10px 12px", fontWeight: 500, color: "#263d35" }}>{c.student.fullName}</td>
+                  <td style={{ padding: "10px 12px", fontFamily: "monospace", fontSize: 12, color: "#263d35" }}>{c.student.studentId}</td>
+                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.phoneNumber ?? "—"}</td>
+                  <td style={{ padding: "10px 12px", maxWidth: 180 }}>
+                    <span title={c.description} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                      {c.description}
+                    </span>
+                  </td>
+                  <td style={{ padding: "10px 12px", maxWidth: 140, color: "var(--muted)" }}>
+                    {c.notes ? (
+                      <span title={c.notes} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                        {c.notes}
+                      </span>
+                    ) : "—"}
+                  </td>
+                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.block ?? "—"}</td>
+                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>
+                    {[c.student.dormitory, c.student.room].filter(Boolean).join(" / ") || "—"}
+                  </td>
+                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
+                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "var(--du-green-dark)", fontWeight: 600 }}>{c.caseNumber}</span>
+                  </td>
+                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap", color: "var(--muted)" }}>{formatDate(c.incidentDate)}</td>
+                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
+                    <StatusBadge status={c.status} />
+                  </td>
+                  <td style={{ padding: "10px 12px", textAlign: "center" }}>
+                    <RowActionMenu
+                      label={c.caseNumber}
+                      actions={[
+                        {
+                          label: "View Details",
+                          onSelect: () => router.push(`/dashboard/cases/${c.id}`),
+                        },
+                        ...(canManage
+                          ? [
+                              {
+                                label: "Edit Case",
+                                onSelect: () => router.push(`/dashboard/cases/${c.id}`),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* ── Pagination ── */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginTop: 14,
+          gap: 12,
+          flexWrap: "wrap",
+          fontFamily: "Arial, Helvetica, sans-serif",
+          fontSize: 12,
+          color: "var(--muted)",
+        }}
+      >
+        <span>
+          {data.total === 0
+            ? "No cases"
+            : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, data.total)} of ${data.total} case${data.total !== 1 ? "s" : ""}`}
+        </span>
+
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <select
+            value={pageSize}
+            onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "5px 8px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+              background: "#fff",
+            }}
+          >
+            {[10, 25, 50].map((n) => (
+              <option key={n} value={n}>{n} per page</option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1 || loading}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "5px 8px",
+              background: "#fff",
+              cursor: page <= 1 ? "not-allowed" : "pointer",
+              opacity: page <= 1 ? 0.4 : 1,
+            }}
+          >
+            <ChevronLeft size={15} />
+          </button>
+
+          <span style={{ minWidth: 60, textAlign: "center" }}>
+            Page {page} of {data.pageCount}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.min(data.pageCount, p + 1))}
+            disabled={page >= data.pageCount || loading}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "5px 8px",
+              background: "#fff",
+              cursor: page >= data.pageCount ? "not-allowed" : "pointer",
+              opacity: page >= data.pageCount ? 0.4 : 1,
+            }}
+          >
+            <ChevronRight size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────── Register Case Form ───────────────────────────
+
+function RegisterCaseForm({
+  onSuccess,
+  onCancel,
+}: {
+  onSuccess: (msg: string) => void;
+  onCancel: () => void;
+}) {
+  // Student lookup
+  const [studentQuery, setStudentQuery] = useState("");
+  const [lookupResults, setLookupResults] = useState<StudentLookupResult[]>([]);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [selectedStudent, setSelectedStudent] = useState<StudentLookupResult | null>(null);
+  const lookupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [showDropdown, setShowDropdown] = useState(false);
+
+  // Form fields
+  const [caseType, setCaseType] = useState("General");
+  const [description, setDescription] = useState("");
+  const [incidentDate, setIncidentDate] = useState("");
+  const [location, setLocation] = useState("");
+  const [reportedBy, setReportedBy] = useState("");
+  const [reportedByPhone, setReportedByPhone] = useState("");
+  const [notes, setNotes] = useState("");
+  const [evidenceFiles, setEvidenceFiles] = useState<EvidenceFile[]>([]);
+
+  // Submit state
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string>();
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // ── Student lookup debounce ──
+  useEffect(() => {
+    clearTimeout(lookupTimer.current);
+    if (studentQuery.length < 2 || selectedStudent) {
+      setLookupResults([]);
+      setShowDropdown(false);
+      return;
+    }
+    lookupTimer.current = setTimeout(async () => {
+      setLookupLoading(true);
+      try {
+        const d = await apiJson<{ students: StudentLookupResult[] }>(
+          `/api/cases/student-lookup?query=${encodeURIComponent(studentQuery)}`
+        );
+        setLookupResults(d.students);
+        setShowDropdown(d.students.length > 0);
+      } catch {
+        setLookupResults([]);
+        setShowDropdown(false);
+      } finally {
+        setLookupLoading(false);
+      }
+    }, 350);
+    return () => clearTimeout(lookupTimer.current);
+  }, [studentQuery, selectedStudent]);
+
+  function selectStudent(s: StudentLookupResult) {
+    setSelectedStudent(s);
+    setStudentQuery(s.fullName);
+    setShowDropdown(false);
+    setLookupResults([]);
+  }
+
+  function clearStudent() {
+    setSelectedStudent(null);
+    setStudentQuery("");
+    setShowDropdown(false);
+  }
+
+  async function handleFileAdd(files: FileList | null) {
+    if (!files) return;
+    const added: EvidenceFile[] = [];
+    const errors: string[] = [];
+    for (const file of Array.from(files)) {
+      if (file.size > 5 * 1024 * 1024) {
+        errors.push(`"${file.name}" exceeds 5 MB.`);
+        continue;
+      }
+      const contentBase64 = await fileToBase64(file);
+      added.push({ file, fileName: file.name, mimeType: file.type, contentBase64 });
+    }
+    if (errors.length) setFormError(errors.join(" "));
+    setEvidenceFiles((prev) => [...prev, ...added].slice(0, 5));
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setFormError(undefined);
+
+    if (!selectedStudent) {
+      setFormError("Select a student before registering the case.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await apiJson("/api/cases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId: selectedStudent.studentId,
+          caseType: caseType.trim() || "General",
+          description: description.trim(),
+          incidentDate,
+          location: location.trim(),
+          reportedBy: reportedBy.trim(),
+          reportedByPhone: reportedByPhone.trim() || undefined,
+          notes: notes.trim() || undefined,
+          evidence: evidenceFiles.map((f) => ({
+            fileName: f.fileName,
+            mimeType: f.mimeType,
+            contentBase64: f.contentBase64,
+          })),
+        }),
+      });
+      onSuccess(`Case registered successfully for ${selectedStudent.fullName}.`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to register case.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const fieldStyle: React.CSSProperties = {
+    width: "100%",
+    border: "1px solid var(--line)",
+    borderRadius: 4,
+    padding: "8px 10px",
+    fontSize: 13,
+    fontFamily: "Arial, Helvetica, sans-serif",
+    boxSizing: "border-box",
+  };
+  const labelStyle: React.CSSProperties = {
+    display: "block",
+    marginBottom: 4,
+    fontSize: 12,
+    fontWeight: 600,
+    color: "#344a40",
+    fontFamily: "Arial, Helvetica, sans-serif",
+  };
+
+  return (
+    <form
+      onSubmit={(e) => void handleSubmit(e)}
+      style={{
+        border: "1px solid var(--line)",
+        borderRadius: 5,
+        background: "#fff",
+        padding: 20,
+        marginBottom: 20,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "#263d35", display: "flex", alignItems: "center", gap: 8 }}>
+          <ShieldAlert size={16} style={{ color: "var(--du-green)" }} />
+          Register Disciplinary Case
+        </h3>
+        <button type="button" onClick={onCancel} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }}>
+          <X size={18} />
+        </button>
+      </div>
+
+      {formError && (
+        <div className="user-alert is-error" style={{ marginBottom: 14 }}>{formError}</div>
+      )}
+
+      {/* ── Student lookup ── */}
+      <div style={{ marginBottom: 16 }}>
+        <label style={labelStyle}>Student <span style={{ color: "#c0392b" }}>*</span></label>
+        <div style={{ position: "relative" }}>
+          {selectedStudent ? (
+            <div
+              style={{
+                border: "1px solid var(--du-green-light)",
+                borderRadius: 4,
+                padding: "10px 12px",
+                background: "#f0faf4",
+                fontSize: 13,
+                fontFamily: "Arial, Helvetica, sans-serif",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 600, color: "#263d35" }}>{selectedStudent.fullName}</div>
+                <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 2 }}>
+                  ID: {selectedStudent.studentId}
+                  {selectedStudent.phoneNumber && ` · Phone: ${selectedStudent.phoneNumber}`}
+                  {selectedStudent.block && ` · Block: ${selectedStudent.block}`}
+                  {(selectedStudent.dormitory ?? selectedStudent.room) && ` · ${[selectedStudent.dormitory, selectedStudent.room].filter(Boolean).join("/")} `}
+                  {selectedStudent.campus && ` · ${selectedStudent.campus.name}`}
+                </div>
+              </div>
+              <button type="button" onClick={clearStudent} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)", marginLeft: 8 }}>
+                <X size={14} />
+              </button>
+            </div>
+          ) : (
+            <>
+              <input
+                type="text"
+                value={studentQuery}
+                onChange={(e) => setStudentQuery(e.target.value)}
+                onFocus={() => lookupResults.length > 0 && setShowDropdown(true)}
+                onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
+                placeholder="Type student name, ID, or phone number…"
+                style={fieldStyle}
+                autoComplete="off"
+              />
+              {lookupLoading && (
+                <div style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", color: "var(--muted)", fontSize: 11 }}>
+                  Searching…
+                </div>
+              )}
+              {showDropdown && (
+                <div className="case-student-lookup-dropdown">
+                  {lookupResults.map((s) => (
+                    <div
+                      key={s.id}
+                      className="case-student-lookup-item"
+                      onMouseDown={() => selectStudent(s)}
+                    >
+                      <div style={{ fontWeight: 600, color: "#263d35" }}>{s.fullName}</div>
+                      <div style={{ color: "var(--muted)", fontSize: 11, marginTop: 2 }}>
+                        {s.studentId}
+                        {s.phoneNumber && ` · ${s.phoneNumber}`}
+                        {s.campus && ` · ${s.campus.name}`}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ── Form fields row 1 ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+        <div>
+          <label style={labelStyle}>Case Type</label>
+          <input type="text" value={caseType} onChange={(e) => setCaseType(e.target.value)} style={fieldStyle} placeholder="e.g. General, Violence, Theft…" />
+        </div>
+        <div>
+          <label style={labelStyle}>Incident Date <span style={{ color: "#c0392b" }}>*</span></label>
+          <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required style={fieldStyle} />
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 14 }}>
+        <label style={labelStyle}>Case Description <span style={{ color: "#c0392b" }}>*</span></label>
+        <textarea
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          required
+          rows={3}
+          placeholder="Briefly describe the disciplinary incident…"
+          style={{ ...fieldStyle, resize: "vertical" }}
+        />
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+        <div>
+          <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
+          <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} required style={fieldStyle} placeholder="Where did the incident occur?" />
+        </div>
+        <div>
+          <label style={labelStyle}>Reported By <span style={{ color: "#c0392b" }}>*</span></label>
+          <input type="text" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} required style={fieldStyle} placeholder="Name of person reporting" />
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+        <div>
+          <label style={labelStyle}>Reporter Phone</label>
+          <input type="tel" value={reportedByPhone} onChange={(e) => setReportedByPhone(e.target.value)} style={fieldStyle} placeholder="Optional phone number" />
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 14 }}>
+        <label style={labelStyle}>Notes</label>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          rows={2}
+          placeholder="Additional notes or context (optional)…"
+          style={{ ...fieldStyle, resize: "vertical" }}
+        />
+      </div>
+
+      {/* ── Evidence upload ── */}
+      <div style={{ marginBottom: 18 }}>
+        <label style={labelStyle}>
+          <Paperclip size={13} style={{ marginRight: 4, verticalAlign: "middle" }} />
+          Evidence Files <span style={{ color: "var(--muted)", fontWeight: 400 }}>(up to 5 files, max 5 MB each)</span>
+        </label>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {evidenceFiles.map((ef, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 4, padding: "6px 10px", fontSize: 12, fontFamily: "Arial, Helvetica, sans-serif" }}>
+              <Paperclip size={12} style={{ color: "var(--muted)" }} />
+              <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ef.fileName}</span>
+              <span style={{ color: "var(--muted)" }}>{(ef.file.size / 1024).toFixed(1)} KB</span>
+              <button type="button" onClick={() => setEvidenceFiles((prev) => prev.filter((_, j) => j !== i))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+          {evidenceFiles.length < 5 && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                style={{ display: "none" }}
+                onChange={(e) => void handleFileAdd(e.target.files)}
+              />
+              <button
+                type="button"
+                className="user-secondary-button"
+                onClick={() => fileInputRef.current?.click()}
+                style={{ alignSelf: "flex-start", fontSize: 12 }}
+              >
+                <Paperclip size={13} /> Add Evidence File
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ── Submit ── */}
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <button type="button" className="user-secondary-button" onClick={onCancel} disabled={submitting}>
+          Cancel
+        </button>
+        <button type="submit" className="user-primary-button" disabled={submitting}>
+          {submitting ? "Registering…" : "Register Case"}
+        </button>
+      </div>
+    </form>
+  );
+}

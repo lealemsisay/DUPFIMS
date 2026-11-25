@@ -12,6 +12,7 @@ import {
   getUserOptions,
   listUserDelegations,
   listUsers,
+  renameUserRecord,
   resetUserPassword,
   updateUserRecord,
   revokeUserDelegation,
@@ -21,6 +22,7 @@ import type {
   accountStatusSchema,
   roleAssignmentSchema,
   updateUserSchema,
+  userExportQuerySchema,
   userListQuerySchema,
   resetPasswordSchema,
 } from "./user-validation";
@@ -31,11 +33,13 @@ import {
   type UserDirectoryRole,
   type UserManagerRole,
   organizationalUnitRoleNames,
+  universityWideCampusRoleNames,
   visibleRoleNamesFor,
 } from "./assignable-roles";
 import { listPositions } from "./provisioning-service";
 
 const organizationalUnitRoles = new Set<string>(organizationalUnitRoleNames);
+const universityWideCampusRoles = new Set<string>(universityWideCampusRoleNames);
 
 export class UserManagementError extends Error {
   constructor(
@@ -49,6 +53,7 @@ export class UserManagementError extends Error {
 
 type UpdateUserInput = z.infer<typeof updateUserSchema>;
 type ListUsersInput = z.infer<typeof userListQuerySchema>;
+type ExportUsersInput = z.infer<typeof userExportQuerySchema>;
 
 async function validateAssignments(
   roleId: string,
@@ -68,6 +73,13 @@ async function validateAssignments(
   }
 
   const requiresUnit = organizationalUnitRoles.has(role.name);
+  if (universityWideCampusRoles.has(role.name) && campusId) {
+    throw new UserManagementError(
+      "This role serves all campuses and cannot be assigned to a single campus.",
+      400,
+    );
+  }
+
   if (requiresUnit !== Boolean(organizationalUnitId)) {
     throw new UserManagementError(
       requiresUnit
@@ -190,6 +202,56 @@ export async function searchUsers(
   };
 }
 
+export const userExportHeaders = [
+  "Username",
+  "Full Name",
+  "Email",
+  "Phone Number",
+  "Status",
+  "Roles",
+  "Campuses",
+  "Organizational Units",
+  "University Vice President Position",
+  "Must Change Password",
+  "Protected Account",
+  "Last Login",
+  "Created At",
+  "Updated At",
+];
+
+function exportDate(value: Date | null) {
+  return value ? value.toISOString() : "";
+}
+
+export async function exportUsers(
+  actorRole: UserDirectoryRole,
+  input: ExportUsersInput,
+) {
+  const filters = {
+    search: input.search,
+    roleId: input.roleId,
+    campusId: input.campusId,
+    status: input.status,
+  };
+  const { users } = await listUsers(actorRole, filters, 1, 5000);
+  return users.map((user) => [
+    user.username,
+    user.fullName,
+    user.email ?? "",
+    user.phoneNumber ?? "",
+    user.status,
+    user.roles.map(({ role }) => role.name).join("; "),
+    user.campuses.map(({ campus }) => campus.name).join("; "),
+    user.organizationalUnits.map(({ organizationalUnit }) => organizationalUnit.name).join("; "),
+    user.universityVicePresidentPosition?.title ?? "",
+    user.mustChangePassword ? "Yes" : "No",
+    user.isProtectedAccount ? "Yes" : "No",
+    exportDate(user.lastLoginAt),
+    exportDate(user.createdAt),
+    exportDate(user.updatedAt),
+  ]);
+}
+
 export async function requireUserDirectoryRole(
   roles: Array<{ name: string; permissions: string[] }>,
 ): Promise<UserDirectoryRole> {
@@ -229,6 +291,12 @@ export async function editManagedUser(
   if (!roleName) {
     throw new UserManagementError("The account has no assigned role.", 409);
   }
+  if (universityWideCampusRoles.has(roleName) && input.campusId) {
+    throw new UserManagementError(
+      "This role serves all campuses and cannot be assigned to a single campus.",
+      400,
+    );
+  }
   const requiresUnit = organizationalUnitRoles.has(roleName);
   if (requiresUnit !== Boolean(input.organizationalUnitId)) {
     throw new UserManagementError(
@@ -260,6 +328,23 @@ export async function editManagedUser(
     );
   }
   return updateUserRecord(actorId, userId, input);
+}
+
+export async function renameManagedUser(
+  actorId: string,
+  userId: string,
+  actorRole: UserManagerRole,
+  input: { username: string },
+) {
+  if (actorRole !== "System Administrator") {
+    throw new UserManagementError(
+      "Only the System Administrator can change usernames.",
+      403,
+    );
+  }
+  const user = await getUser(userId);
+  if (!user) throw new UserManagementError("User account not found.", 404);
+  return renameUserRecord(actorId, userId, input.username);
 }
 
 export async function reassignManagedUser(

@@ -9,7 +9,7 @@ export const loginSchema = z.object({
   password: z
     .string()
     .min(1, "Enter your password.")
-    .max(12)
+    .max(128)
     .refine(
       (value) => new TextEncoder().encode(value).length <= 72,
       "The password is too long.",
@@ -18,7 +18,7 @@ export const loginSchema = z.object({
 
 export const changePasswordSchema = z
   .object({
-    currentPassword: z.string().min(1).max(12),
+    currentPassword: z.string().min(1).max(128),
     newPassword: z
       .string()
       .min(6, "Use at least 6 characters for your new password.")

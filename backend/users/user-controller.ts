@@ -1,15 +1,22 @@
 import { Prisma } from "@prisma/client";
 import type { NextFunction, Request, Response } from "express";
-import { ExclusiveRoleAlreadyAssignedError } from "./user-repository";
+import {
+  ExclusiveRoleAlreadyAssignedError,
+  UsernameAlreadyInUseError,
+} from "./user-repository";
 import { UserManagementError } from "./user-service";
 import { ProvisioningError } from "./provisioning-service";
+import { PasswordResetError } from "./password-reset-service";
 
 export function sendUserError(
   error: unknown,
   response: Response,
   next: NextFunction,
 ) {
-  if (error instanceof ExclusiveRoleAlreadyAssignedError) {
+  if (
+    error instanceof ExclusiveRoleAlreadyAssignedError ||
+    error instanceof UsernameAlreadyInUseError
+  ) {
     response.status(409).json({ error: error.message });
     return;
   }
@@ -17,7 +24,7 @@ export function sendUserError(
     response.status(error.status).json({ error: error.message });
     return;
   }
-  if (error instanceof UserManagementError) {
+  if (error instanceof UserManagementError || error instanceof PasswordResetError) {
     response.status(error.status).json({ error: error.message });
     return;
   }

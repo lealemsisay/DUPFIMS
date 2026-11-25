@@ -49,6 +49,15 @@ export const positionAssignmentSchema = z.object({
   userId: z.string().min(1).max(64),
 });
 
+export const positionReassignmentSchema = z.object({
+  toPositionId: z.string().min(1).max(64),
+});
+
 export const positionStatusSchema = z.object({
   isActive: z.boolean(),
+});
+
+export const presidentSuccessionSchema = z.object({
+  successorUserId: z.string().min(1).max(64),
+  reason: z.string().trim().min(8).max(1000),
 });

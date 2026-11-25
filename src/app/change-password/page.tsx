@@ -6,7 +6,9 @@ export default async function ChangePasswordPage() {
   const session = await getAppSession();
 
   if (!session?.user.id) redirect("/");
-  if (!session.user.mustChangePassword) redirect("/dashboard");
+  if (!session.user.mustChangePassword) {
+    redirect(session.user.customFieldsPending ? "/complete-profile" : "/dashboard");
+  }
 
   return (
     <main className="password-change-page">

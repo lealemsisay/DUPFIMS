@@ -4,6 +4,7 @@ export const systemAdministratorManagedRoleNames = [
   "Secretary",
   "University President",
   "University Vice President",
+  "President's Office Chairman",
   "President's Office Staff",
 ] as const;
 
@@ -32,6 +33,7 @@ export const exclusiveRoleNames = [
   "Secretary",
   "President's Representative",
   "University President",
+  "President's Office Chairman",
 ] as const;
 
 // Initial institutional leadership accounts the System Administrator provisions
@@ -43,13 +45,23 @@ export const systemAdministratorProvisionableRoleNames = [
   "Peace Forum President",
   "University President",
   "University Vice President",
+  "President's Office Chairman",
   "President's Office Staff",
 ] as const;
 
 export const universityLeadershipRoleNames = [
   "University President",
   "University Vice President",
+  "President's Office Chairman",
   "President's Office Staff",
+] as const;
+
+export const universityWideCampusRoleNames = [
+  "Peace Forum President",
+  "Peace Forum Vice President",
+  "University President",
+  "University Vice President",
+  "President's Office Chairman",
 ] as const;
 
 export const peaceForumAccountRoleNames = [
@@ -64,6 +76,7 @@ export const allAccountRoleNames = [
   ...peaceForumAccountRoleNames,
   "University President",
   "University Vice President",
+  "President's Office Chairman",
   "President's Office Staff",
   "System Administrator",
 ] as const;

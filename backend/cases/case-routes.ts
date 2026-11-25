@@ -1,0 +1,148 @@
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { Prisma } from "@prisma/client";
+import { ZodError } from "zod";
+import {
+  createCase,
+  getCase,
+  getCaseEvidence,
+  listCases,
+  lookupStudents,
+  updateCase,
+} from "./case-service";
+import { CaseModuleError } from "./case-errors";
+import {
+  caseQuerySchema,
+  createCaseSchema,
+  studentLookupSchema,
+  updateCaseSchema,
+} from "./case-validation";
+
+type Middleware = (request: Request, response: Response, next: NextFunction) => void;
+
+function paramValue(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] ?? "" : value ?? "";
+}
+
+function safeFileName(fileName: string) {
+  return fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+export function createCaseRouter({
+  requireSession,
+  requirePasswordChanged,
+  requireCustomFields,
+  requireSameOrigin,
+}: {
+  requireSession: Middleware;
+  requirePasswordChanged: Middleware;
+  requireCustomFields: Middleware;
+  requireSameOrigin: Middleware;
+}) {
+  const router = Router();
+  router.use(requireSession, requirePasswordChanged, requireCustomFields);
+
+  function run(
+    handler: (request: Request, response: Response) => Promise<void> | void,
+  ) {
+    return async (request: Request, response: Response, next: NextFunction) => {
+      try {
+        await handler(request, response);
+      } catch (error) {
+        if (error instanceof ZodError) {
+          response.status(400).json({
+            error: error.issues[0]?.message ?? "Invalid case information.",
+            code: "VALIDATION_FAILED",
+            details: error.issues.map((issue) => ({
+              field: issue.path.join("."),
+              message: issue.message,
+            })),
+          });
+          return;
+        }
+        if (error instanceof CaseModuleError) {
+          response.status(error.status).json({ error: error.message, code: error.code });
+          return;
+        }
+        if (error instanceof Prisma.PrismaClientKnownRequestError) {
+          if (error.code === "P2002") {
+            response.status(409).json({
+              error: "A case with this Case ID already exists.",
+              code: "DUPLICATE_CASE_NUMBER",
+            });
+            return;
+          }
+          if (error.code === "P2025") {
+            response.status(404).json({ error: "Disciplinary case not found.", code: "CASE_NOT_FOUND" });
+            return;
+          }
+        }
+        next(error);
+      }
+    };
+  }
+
+  router.get(
+    "/student-lookup",
+    run(async (request, response) => {
+      const { query } = studentLookupSchema.parse({ query: (request.query?.query as string | undefined)?.trim() ?? "" });
+      response.json({ students: await lookupStudents(request.authenticatedUser!.id, query) });
+    }),
+  );
+
+  router.get(
+    "/",
+    run(async (request, response) => {
+      const query = caseQuerySchema.parse(request.query);
+      response.json(await listCases(request.authenticatedUser!.id, query));
+    }),
+  );
+
+  router.get(
+    "/:caseId/evidence/:evidenceId",
+    run(async (request, response) => {
+      const evidence = await getCaseEvidence(
+        request.authenticatedUser!.id,
+        paramValue(request.params.caseId),
+        paramValue(request.params.evidenceId),
+      );
+      response.setHeader("Content-Type", evidence.mimeType);
+      response.setHeader("Content-Disposition", `attachment; filename="${safeFileName(evidence.fileName)}"`);
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "no-store");
+      response.send(evidence.data);
+    }),
+  );
+
+  router.get(
+    "/:caseId",
+    run(async (request, response) => {
+      response.json(await getCase(request.authenticatedUser!.id, paramValue(request.params.caseId)));
+    }),
+  );
+
+  router.post(
+    "/",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = createCaseSchema.parse(request.body);
+      response.status(201).json({ case: await createCase(request.authenticatedUser!.id, input) });
+    }),
+  );
+
+  router.patch(
+    "/:caseId",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = updateCaseSchema.parse(request.body);
+      response.json({
+        case: await updateCase(
+          request.authenticatedUser!.id,
+          paramValue(request.params.caseId),
+          input,
+        ),
+      });
+    }),
+  );
+
+  return router;
+}

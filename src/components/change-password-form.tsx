@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { FormEvent } from "react";
+import { PasswordInput } from "./password-input";
 
 export function ChangePasswordForm() {
   const router = useRouter();
@@ -48,20 +49,19 @@ export function ChangePasswordForm() {
     <form className="login-form" onSubmit={onSubmit}>
       <label className="password-change-field">
         <span>Current password</span>
-        <input
+        <PasswordInput
           className="field-control password-change-input"
-          type="password"
           name="currentPassword"
           autoComplete="current-password"
+          maxLength={128}
           required
           disabled={isSubmitting}
         />
       </label>
       <label className="password-change-field">
         <span>New password</span>
-        <input
+        <PasswordInput
           className="field-control password-change-input"
-          type="password"
           name="newPassword"
           autoComplete="new-password"
           minLength={6}
@@ -72,9 +72,8 @@ export function ChangePasswordForm() {
       </label>
       <label className="password-change-field">
         <span>Confirm new password</span>
-        <input
+        <PasswordInput
           className="field-control password-change-input"
-          type="password"
           name="confirmPassword"
           autoComplete="new-password"
           minLength={6}
@@ -83,7 +82,9 @@ export function ChangePasswordForm() {
           disabled={isSubmitting}
         />
       </label>
-      <p className="password-hint">Use 6 to 12 characters. Passwords are case-sensitive.</p>
+      <p className="password-hint">
+        Use 6 to 12 characters for the new password. Your current password may be a longer assigned ID.
+      </p>
       {error ? (
         <p className="form-error" role="alert">
           {error}

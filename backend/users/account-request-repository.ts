@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../notifications/notification-repository";
+import {
   exclusiveRoleNames,
   organizationalUnitRoleNames,
   universityLeadershipRoleNames,
@@ -87,7 +91,7 @@ export async function createAccountRequest(
     passwordHash: string;
   },
 ) {
-  return prisma.$transaction(
+  const createdRequest = await prisma.$transaction(
     async (transaction) => {
       const [existingUser, existingRequest, president] = await Promise.all([
         transaction.user.findFirst({
@@ -135,12 +139,11 @@ export async function createAccountRequest(
         select: requestSelect,
       });
 
-      await transaction.notification.create({
-        data: {
-          recipientId: president.id,
-          title: "Account request awaiting approval",
-          message: `${request.fullName} requested an account as ${request.role.name}.`,
-        },
+      await enqueueNotification(transaction, {
+        dedupeKey: `account-request:${request.id}:submitted`,
+        recipientId: president.id,
+        title: "Account request awaiting approval",
+        message: `${request.fullName} requested an account as ${request.role.name}.`,
       });
       await transaction.auditLog.create({
         data: {
@@ -159,6 +162,8 @@ export async function createAccountRequest(
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
+  await processNotificationOutbox();
+  return createdRequest;
 }
 
 export async function listAccountRequests(input: {
@@ -190,7 +195,7 @@ export async function updateReturnedAccountRequest(
     passwordHash: string;
   },
 ) {
-  return prisma.$transaction(
+  const resubmittedRequest = await prisma.$transaction(
     async (transaction) => {
       const request = await transaction.userAccountRequest.findUnique({
         where: { id: requestId },
@@ -255,12 +260,11 @@ export async function updateReturnedAccountRequest(
           409,
         );
       }
-      await transaction.notification.create({
-        data: {
-          recipientId: president.id,
-          title: "Updated account request awaiting approval",
-          message: `${updated.fullName} resubmitted an account request as ${updated.role.name}.`,
-        },
+      await enqueueNotification(transaction, {
+        dedupeKey: `account-request:${requestId}:resubmitted`,
+        recipientId: president.id,
+        title: "Updated account request awaiting approval",
+        message: `${updated.fullName} resubmitted an account request as ${updated.role.name}.`,
       });
       await transaction.auditLog.create({
         data: {
@@ -275,6 +279,8 @@ export async function updateReturnedAccountRequest(
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
+  await processNotificationOutbox();
+  return resubmittedRequest;
 }
 
 export async function decideAccountRequest(
@@ -283,7 +289,7 @@ export async function decideAccountRequest(
   decision: "APPROVED" | "REJECTED" | "RETURNED_FOR_CORRECTION",
   reason: string,
 ) {
-  return prisma.$transaction(
+  const decisionResult = await prisma.$transaction(
     async (transaction) => {
       const request = await transaction.userAccountRequest.findUnique({
         where: { id: requestId },
@@ -408,7 +414,10 @@ export async function decideAccountRequest(
             status: "ACTIVE",
             mustChangePassword: true,
             roles: {
-              create: { role: { connect: { id: request.roleId } } },
+              create: {
+                role: { connect: { id: request.roleId } },
+                ...(roleIsExclusive ? { exclusiveKey: request.roleId } : {}),
+              },
             },
             ...(request.campusId
               ? {
@@ -472,21 +481,40 @@ export async function decideAccountRequest(
         },
         select: requestSelect,
       });
-      const notificationTitle = {
-        APPROVED: "Account request approved",
-        REJECTED: "Account request rejected",
-        RETURNED_FOR_CORRECTION: "Account request returned for correction",
-      }[decision];
-      await transaction.notification.create({
-        data: {
+      // Send notifications based on decision
+      if (decision === "APPROVED") {
+        const universityPresidentId = await getUniversityPresidentId(transaction);
+        const vicePresidentIds = await getVicePresidentIds(transaction);
+        const chairmanId = await getChairmanId(transaction);
+        const recipientIds = new Set(
+          [
+            universityPresidentId,
+            ...vicePresidentIds,
+            chairmanId,
+            request.requesterId,
+          ].filter((id): id is string => Boolean(id)),
+        );
+        const message = `The request for ${request.fullName} (${request.username}) was approved. The account is active and requires a password change at first login.`;
+
+        for (const recipientId of recipientIds) {
+          await enqueueNotification(transaction, {
+            dedupeKey: `account-request:${requestId}:approved:${recipientId}`,
+            recipientId,
+            title: "Account request approved",
+            message,
+          });
+        }
+      } else {
+        // For REJECTED or RETURNED_FOR_CORRECTION, notify only the requester
+        const rejectionTitle = decision === "REJECTED" ? "Account request rejected" : "Account request returned for correction";
+        const rejectionMessage = `The request for ${request.fullName} (${request.username}) was ${decision === "REJECTED" ? "rejected" : "returned for correction"}: ${reason}`;
+        await enqueueNotification(transaction, {
+          dedupeKey: `account-request:${requestId}:${decision.toLowerCase()}:${request.requesterId}`,
           recipientId: request.requesterId,
-          title: notificationTitle,
-          message:
-            decision === "APPROVED"
-              ? `The request for ${request.fullName} (${request.username}) was approved. The account is active and requires a password change at first login.`
-              : `The request for ${request.fullName} (${request.username}) was ${decision === "REJECTED" ? "rejected" : "returned for correction"}: ${reason}`,
-        },
-      });
+          title: rejectionTitle,
+          message: rejectionMessage,
+        });
+      }
       await transaction.auditLog.create({
         data: {
           actorId: presidentId,
@@ -506,4 +534,47 @@ export async function decideAccountRequest(
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
+  await processNotificationOutbox();
+  return decisionResult;
+}
+
+async function getUniversityPresidentId(
+  transaction: Prisma.TransactionClient,
+): Promise<string | null | undefined> {
+  const president = await transaction.user.findFirst({
+    where: {
+      status: "ACTIVE",
+      roles: { some: { role: { name: "University President" } } },
+    },
+    select: { id: true },
+  });
+  return president?.id;
+}
+
+async function getVicePresidentIds(
+  transaction: Prisma.TransactionClient,
+): Promise<string[]> {
+  const vps = await transaction.user.findMany({
+    where: {
+      status: "ACTIVE",
+      roles: { some: { role: { name: "University Vice President" } } },
+    },
+    select: { id: true },
+    orderBy: { createdAt: "asc" },
+    take: 5,
+  });
+  return vps.map((vp) => vp.id);
+}
+
+async function getChairmanId(
+  transaction: Prisma.TransactionClient,
+): Promise<string | null | undefined> {
+  const chairman = await transaction.user.findFirst({
+    where: {
+      status: "ACTIVE",
+      roles: { some: { role: { name: "President's Office Chairman" } } },
+    },
+    select: { id: true },
+  });
+  return chairman?.id;
 }

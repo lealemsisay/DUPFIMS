@@ -1,0 +1,6 @@
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'REGISTERED';
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'INVESTIGATION_IN_PROGRESS';
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'PENDING_ACTION';
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'REFERRED';
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'REOPENED';
+ALTER TYPE "DisciplinaryCaseStatus" ADD VALUE 'ARCHIVED';

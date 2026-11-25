@@ -13,6 +13,13 @@ export class ExclusiveRoleAlreadyAssignedError extends Error {
   }
 }
 
+export class UsernameAlreadyInUseError extends Error {
+  constructor() {
+    super("That username is already in use.");
+    this.name = "UsernameAlreadyInUseError";
+  }
+}
+
 const userSelect = {
   id: true,
   username: true,
@@ -51,7 +58,7 @@ export async function listUsers(
     search?: string;
     roleId?: string;
     campusId?: string;
-    status?: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "LOCKED";
+    status?: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "LOCKED" | "ARCHIVED";
   },
   page: number,
   pageSize: number,
@@ -115,9 +122,8 @@ export function getUserOptions() {
       orderBy: { name: "asc" },
     }),
     prisma.campus.findMany({
-      where: { isActive: true },
-      select: { id: true, name: true, code: true },
-      orderBy: { name: "asc" },
+      select: { id: true, name: true, code: true, isActive: true },
+      orderBy: [{ isActive: "desc" }, { name: "asc" }],
     }),
     prisma.organizationalUnit.findMany({
       select: { id: true, name: true },
@@ -214,6 +220,58 @@ export async function updateUserRecord(
   });
 }
 
+export async function renameUserRecord(
+  actorId: string,
+  userId: string,
+  username: string,
+) {
+  const normalizedUsername = username.toLocaleLowerCase("en-US");
+  return prisma.$transaction(async (transaction) => {
+    const conflictingUser = await transaction.user.findFirst({
+      where: {
+        username: { equals: normalizedUsername, mode: "insensitive" },
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    const conflictingRequest = await transaction.userAccountRequest.findFirst({
+      where: {
+        status: "PENDING_APPROVAL",
+        username: { equals: normalizedUsername, mode: "insensitive" },
+      },
+      select: { id: true },
+    });
+    if (conflictingUser || conflictingRequest) {
+      throw new UsernameAlreadyInUseError();
+    }
+    const existing = await transaction.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { username: true },
+    });
+    await transaction.user.update({
+      where: { id: userId },
+      data: { username: normalizedUsername },
+    });
+    const updated = await transaction.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: userSelect,
+    });
+    await transaction.auditLog.create({
+      data: {
+        actorId,
+        action: "USERNAME_CHANGED",
+        entityType: "User",
+        entityId: userId,
+        detail: {
+          previousUsername: existing.username,
+          username: normalizedUsername,
+        },
+      },
+    });
+    return updated;
+  });
+}
+
 export async function changeUserRole(
   actorId: string,
   userId: string,
@@ -231,7 +289,15 @@ export async function changeUserRole(
       }
     }
     await transaction.userRole.deleteMany({ where: { userId } });
-    await transaction.userRole.create({ data: { userId, roleId } });
+    await transaction.userRole.create({
+      data: {
+        userId,
+        roleId,
+        ...((exclusiveRoleNames as readonly string[]).includes(roleName)
+          ? { exclusiveKey: roleId }
+          : {}),
+      },
+    });
     await transaction.userOrganizationalUnit.deleteMany({ where: { userId } });
     if (organizationalUnitId) {
       await transaction.userOrganizationalUnit.create({
@@ -257,7 +323,7 @@ export async function changeUserRole(
 export async function changeUserStatus(
   actorId: string,
   userId: string,
-  status: "ACTIVE" | "INACTIVE" | "SUSPENDED",
+  status: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "ARCHIVED",
 ) {
   return prisma.$transaction(async (transaction) => {
     const updated = await transaction.user.update({
@@ -276,12 +342,83 @@ export async function changeUserStatus(
             ? "USER_ACTIVATED"
             : status === "SUSPENDED"
               ? "USER_SUSPENDED"
-              : "USER_DEACTIVATED",
+              : status === "ARCHIVED"
+                ? "USER_ARCHIVED"
+                : "USER_DEACTIVATED",
         entityType: "User",
         entityId: userId,
         detail: { status },
       },
     });
+    return updated;
+  });
+}
+
+export const LOGIN_LOCKOUT_THRESHOLD = 5;
+export const LOGIN_LOCKOUT_MINUTES = 15;
+
+export async function recordFailedLogin(userId: string) {
+  const lockedUntil = new Date(Date.now() + LOGIN_LOCKOUT_MINUTES * 60_000);
+  return prisma.$transaction(async (transaction) => {
+    const updated = await transaction.user.update({
+      where: { id: userId },
+      data: { failedLoginAttempts: { increment: 1 } },
+      select: { failedLoginAttempts: true },
+    });
+    const locked = updated.failedLoginAttempts >= LOGIN_LOCKOUT_THRESHOLD;
+    if (locked) {
+      await transaction.user.update({
+        where: { id: userId },
+        data: {
+          failedLoginAttempts: 0,
+          lockedUntil,
+          status: "LOCKED",
+        },
+      });
+      await transaction.userSession.deleteMany({ where: { userId } });
+    }
+    await transaction.auditLog.create({
+      data: {
+        actorId: userId,
+        action: locked ? "ACCOUNT_LOCKED" : "LOGIN_FAILED",
+        entityType: "User",
+        entityId: userId,
+        detail: locked
+          ? {
+              attempts: updated.failedLoginAttempts,
+              lockedUntil: lockedUntil.toISOString(),
+            }
+          : { attempts: updated.failedLoginAttempts },
+      },
+    });
+    return { locked, lockedUntil: locked ? lockedUntil : null };
+  });
+}
+
+export async function recordSuccessfulLogin(userId: string, status: string) {
+  return prisma.$transaction(async (transaction) => {
+    const unlocked = status === "LOCKED";
+    const updated = await transaction.user.update({
+      where: { id: userId },
+      data: {
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        lastLoginAt: new Date(),
+        ...(unlocked ? { status: "ACTIVE" as const } : {}),
+      },
+      select: { status: true },
+    });
+    if (unlocked) {
+      await transaction.auditLog.create({
+        data: {
+          actorId: userId,
+          action: "ACCOUNT_UNLOCKED",
+          entityType: "User",
+          entityId: userId,
+          detail: { status: "ACTIVE" },
+        },
+      });
+    }
     return updated;
   });
 }
