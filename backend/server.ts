@@ -186,7 +186,35 @@ async function requireCustomFields(
       next();
       return;
     }
-    if (await hasPendingRequiredFields(request.authenticatedUser!.id)) {
+    // This gate is mounted globally, before the individual routers run their
+    // session middleware, so resolve the session here when needed. Only
+    // authenticated requests are subject to the pending-fields gate.
+    let userId = request.authenticatedUser?.id;
+    if (!userId) {
+      const token = getCookie(request, sessionCookieName);
+      if (token) {
+        const session = await prisma.userSession.findUnique({
+          where: { tokenHash: hashToken(token) },
+          select: {
+            userId: true,
+            expiresAt: true,
+            user: { select: { status: true } },
+          },
+        });
+        if (
+          session &&
+          session.expiresAt > new Date() &&
+          session.user.status === "ACTIVE"
+        ) {
+          userId = session.userId;
+        }
+      }
+    }
+    if (!userId) {
+      next();
+      return;
+    }
+    if (await hasPendingRequiredFields(userId)) {
       response.status(403).json({
         error: "Complete your registration details to continue.",
         code: "CUSTOM_FIELDS_REQUIRED",
@@ -477,15 +505,6 @@ app.post(
   },
 );
 
-app.use(
-  "/api/reports",
-  createReportRouter({
-    requireSession,
-    requirePasswordChanged,
-    requireSameOrigin,
-  }),
-);
-
 app.use("/api", requireCustomFields);
 
 app.use(
@@ -493,13 +512,6 @@ app.use(
   createUserDirectoryRouter({
     requireSession,
     requirePasswordChanged,
-  }),
-);
-
-app.use(
-  "/api/reports",
-  createReportRouter({
-    requireSameOrigin,
   }),
 );
 
@@ -645,7 +657,7 @@ app.use(
     }
     console.error(
       "Backend API request failed.",
-      error instanceof Error ? error.name : "Unknown error",
+      error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error",
     );
     if (response.headersSent) return;
     response.status(500).json({ error: "The server could not complete the request." });

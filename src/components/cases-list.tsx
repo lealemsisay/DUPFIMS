@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { RowActionMenu } from "./row-action-menu";
@@ -176,6 +176,10 @@ function SortIcon({ col, sort, dir }: { col: SortKey; sort: SortKey; dir: SortDi
 
 export function CasesList({ canManage }: { canManage: boolean }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialStatus = searchParams.get("status") ?? "";
+  const initialCampus = searchParams.get("campusId") ?? "";
+  const initialSearch = searchParams.get("search") ?? "";
 
   // List state
   const [data, setData] = useState<CaseListResponse>({
@@ -191,10 +195,11 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   const [notice, setNotice] = useState<string>();
 
   // Filter state
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
-  const [campusId, setCampusId] = useState("");
-  const [status, setStatus] = useState("");
+  const [searchInput, setSearchInput] = useState(initialSearch);
+  const [search, setSearch] = useState(initialSearch);
+  const [campusId, setCampusId] = useState(initialCampus);
+  const [status, setStatus] = useState(initialStatus);
+  const [department, setDepartment] = useState("");
   const [caseType, setCaseType] = useState("");
   const [incidentFrom, setIncidentFrom] = useState("");
   const [incidentTo, setIncidentTo] = useState("");
@@ -238,6 +243,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
       if (search) qs.set("search", search);
       if (campusId) qs.set("campusId", campusId);
       if (status) qs.set("status", status);
+      if (department) qs.set("department", department);
       if (caseType) qs.set("caseType", caseType);
       if (incidentFrom) qs.set("incidentFrom", incidentFrom);
       if (incidentTo) qs.set("incidentTo", incidentTo);
@@ -248,9 +254,10 @@ export function CasesList({ canManage }: { canManage: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sort, dir, search, campusId, status, caseType, incidentFrom, incidentTo]);
+  }, [page, pageSize, sort, dir, search, campusId, status, department, caseType, incidentFrom, incidentTo]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount
     void load();
   }, [load]);
 
@@ -271,13 +278,14 @@ export function CasesList({ canManage }: { canManage: boolean }) {
     setSearch("");
     setCampusId("");
     setStatus("");
+    setDepartment("");
     setCaseType("");
     setIncidentFrom("");
     setIncidentTo("");
     setPage(1);
   }
 
-  const hasFilters = !!(search || campusId || status || caseType || incidentFrom || incidentTo);
+  const hasFilters = !!(search || campusId || status || department || caseType || incidentFrom || incidentTo);
 
   return (
     <div>
@@ -366,6 +374,23 @@ export function CasesList({ canManage }: { canManage: boolean }) {
               <option key={s.value} value={s.value}>{s.label}</option>
             ))}
           </select>
+
+          {/* Department filter */}
+          <input
+            type="text"
+            value={department}
+            onChange={(e) => { setDepartment(e.target.value); setPage(1); }}
+            placeholder="Department…"
+            title="Filter by student department"
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: 4,
+              padding: "7px 10px",
+              fontSize: 12,
+              fontFamily: "Arial, Helvetica, sans-serif",
+              width: 120,
+            }}
+          />
 
           {/* Case type filter */}
           <input
@@ -517,11 +542,11 @@ export function CasesList({ canManage }: { canManage: boolean }) {
               >
                 Student ID <SortIcon col="studentId" sort={sort} dir={dir} />
               </th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Phone</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Phone Number</th>
               <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Case Description</th>
               <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Notes</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Block</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Dorm / Room</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Block Number</th>
+              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Dorm/Room Number</th>
               {/* Case ID */}
               <th
                 style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
@@ -753,6 +778,7 @@ function RegisterCaseForm({
   useEffect(() => {
     clearTimeout(lookupTimer.current);
     if (studentQuery.length < 2 || selectedStudent) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset results when the query is too short
       setLookupResults([]);
       setShowDropdown(false);
       return;

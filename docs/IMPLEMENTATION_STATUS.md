@@ -1,7 +1,7 @@
-# DUPFIMS Implementation Status - Phases 1-5
+# DUPFIMS Implementation Status - Phases 1-7
 
 ## Overview
-This document tracks the implementation status of all features across Phases 1-5 for the Dilla University Peace Forum Information Management System (DUPFIMS).
+This document tracks the implementation status of all features across Phases 1-7 for the Dilla University Peace Forum Information Management System (DUPFIMS).
 
 ## Legend
 - **NOT_STARTED**: Feature not yet begun
@@ -184,7 +184,7 @@ This document tracks the implementation status of all features across Phases 1-5
 
 ---
 
-## PHASE 6 — CUSTOM FIELD MANAGEMENT (Peace Forum President)
+## PHASE 5 — CUSTOM FIELD MANAGEMENT (Peace Forum President)
 
 ### Frontend
 - [x] Custom-field manager under Dashboard > Settings - EXISTS (verified in Phase 5)
@@ -264,6 +264,61 @@ This document tracks the implementation status of all features across Phases 1-5
 
 ---
 
+## PHASE 6 — DISCIPLINE CASE MANAGEMENT
+
+### Frontend
+- [x] Case registration form selects a student by Student ID or full name and auto-retrieves the existing student record (name, ID, phone, department, block, dorm, room, campus)
+- [x] Cases table shows Full Name, Student ID, Phone Number, Case Description, Notes, Block Number, Dorm/Room Number, Case ID, Incident Date, Status, and Actions
+- [x] Search across all case/student columns plus Case ID (name, Student ID, phone, block, dorm, room, Case ID)
+- [x] Filters for campus, department, status (including an ACTIVE convenience filter), incident date range, and case type
+- [x] Sorting (incident date, Case ID, name, Student ID, status, created date) and pagination
+- [x] Case details page with student/case summary, investigators, findings, decision, evidence, and an append-only history timeline
+- [x] Assign investigators, record findings, add evidence (images/videos/documents), and document decisions
+- [x] Reopen a resolved case with a mandatory reason; `CASE_REOPENED` recorded in history
+- [x] History labels for reopen (`CASE_REOPENED`) and evidence access (`EVIDENCE_VIEWED`)
+- [x] Filters/status/search can be driven from query parameters (`useSearchParams`) for dashboard deep links
+
+### Backend
+- [x] Case registration REST API `POST /api/cases` with permission check performed before request parsing
+- [x] Student lookup API `GET /api/cases/student-lookup` by Student ID or full name
+- [x] Case list API `GET /api/cases` with search, all required filters, sorting, and pagination
+- [x] Case detail API `GET /api/cases/:caseId` returning student, case, evidence, investigators, and history (flat legacy shape + nested `case`)
+- [x] Case update API `PATCH /api/cases/:caseId` for status, findings, decision, notes, description, investigator assignment, and evidence
+- [x] Evidence download API `GET /api/cases/:caseId/evidence/:evidenceId` with protected bytes and safe headers (`attachment`, `nosniff`, `no-store`)
+- [x] Multiple independent cases per student; unique `caseNumber` generated per case (unique DB column)
+- [x] All eight statuses supported: REGISTERED, UNDER_REVIEW, INVESTIGATION_IN_PROGRESS, PENDING_ACTION, REFERRED, RESOLVED, REOPENED, ARCHIVED
+- [x] Reopening is only allowed from RESOLVED and requires a `statusReason`; `resolvedAt` is cleared and `reopenReason` stored
+- [x] Every create/edit/assign/status-change/view/evidence action is appended to `CaseHistory` and the `AuditLog`; edits store `{ before, after }`
+- [x] Evidence limits: at most 5 files per update, 5 MB each, allowed image/video/document MIME types
+- [x] `CUSTOM_FIELDS_REQUIRED` gate resolves the session before routers run so required registration answers block dashboard data
+
+### Database
+- [x] `DisciplinaryCase`, `CaseHistory`, `CaseEvidence`, and `CaseInvestigator` models with indexes
+- [x] Migration `20261122151000_phase6_discipline_case_management` applied (no pending migrations)
+- [x] Cases reference existing `Student` records and never overwrite students or prior cases
+- [x] Case history is append-only; the original case/student data is preserved
+
+### Authorization
+- [x] Cases require `case:read` (view) or `case:manage` (create/update/assign/decide) plus campus scope
+- [x] Peace Forum President, Vice President, and Secretary are seeded with `case:read` + `case:manage`
+- [x] President's Representative has `case:read`; System Administrator has no case permissions and cannot read confidential cases
+- [x] Campus-scoped users can only see/act on cases for students in their authorized campuses
+- [x] Assigned investigators must themselves be authorized for the case campus
+- [x] Evidence bytes are protected by the same permission and campus checks as the case
+
+### Testing
+- [x] `tests/cases.test.ts` covers registration, student lookup, multiple cases per student, unique Case IDs, required columns, search, filters/sorting/pagination, details, investigation, history preservation, reopen rules, all eight statuses, evidence upload/download protection, System Administrator denial, campus scope, investigator authorization, and audit history (23 tests)
+- [x] `tests/public-reports.test.ts` now boots an isolated test server (no writes to the real database), creates the notification recipients, and passes
+- [x] Notification outbox due-time comparison has a grace window, removing a clock-skew race in delivery tests
+- [x] Full suite: 89 tests pass
+- [x] `npx tsc --noEmit` passes
+- [x] `npm run build` passes (Next.js 16.4.5)
+- [x] `npm run db:deploy` reports no pending migrations
+
+### Status: TESTED
+
+---
+
 ## GLOBAL TRACKING
 
 ### Frontend Development
@@ -276,6 +331,7 @@ This document tracks the implementation status of all features across Phases 1-5
 - Student Management: TESTED (student CRUD, profile, import/export, and campus scope verified)
 - Registration custom fields: TESTED (manager, required-field gate, and answer flow verified)
 - Public reporting: IN_PROGRESS (pages built, Turbopack resolution issues resolved with relative imports; submission flow verified via backend APIs)
+- Discipline case management: TESTED (registration, table/search/filters, details/investigation, evidence, statuses, history, permissions)
 
 ### Backend Development
 - Leadership account management: IMPLEMENTED (provisioning-service.ts with all Phase 1 features: VP positions, chairman, campus assignments, duplicate prevention, role-based rules)
@@ -286,6 +342,7 @@ This document tracks the implementation status of all features across Phases 1-5
 - Account CSV/XLSX/PDF export: TESTED
 - Password reset: TESTED (admin-issued one-time token)
 - Public student reporting: IN_PROGRESS (backend APIs complete, seed permissions added, frontend pages built and verified via `npm run build`)
+- Discipline case management: TESTED (case service/routes, student auto-retrieval, investigation, evidence, history, RBAC + campus scope)
 
 ### Database Modeling
 - Account lifecycle statuses: TESTED (unified request statuses plus ACTIVE, SUSPENDED, DEACTIVATED, LOCKED, ARCHIVED)
@@ -293,15 +350,18 @@ This document tracks the implementation status of all features across Phases 1-5
 - Position management: IMPLEMENTED (5 VP positions with assignment tracking, chairman management)
 - Session tracking: TESTED (hashing, expiry, revocation, and logout-all)
 - Public reporting models: IN_PROGRESS (PublicReport, ReportField, ReportAnswer, ReportAttachment models; migration applied; permissions seeded)
+- Discipline case models: TESTED (DisciplinaryCase, CaseHistory, CaseEvidence, CaseInvestigator; migration applied; append-only history)
 
 ### Authorization
 - Role-based access control: VERIFIED (Dashboard & User Management verified)
 - Lifecycle permissions: CURRENT INTENTIONAL RULE (users:manage gate and protected-account guard)
 - Export permissions: TESTED for account CSV/XLSX/PDF
 - Report access permissions: VERIFIED (reports:read, reports:manage, customfields:manage)
+- Confidential case permissions: TESTED (case:read/case:manage plus campus scope; System Administrator denied; evidence protected)
 
 ### Testing
-- Full integration suite: 63 tests pass (5 pre-existing failures in cases.test.ts unrelated to reporting)
+- Full integration suite: 89 tests pass
+- Discipline case tests: `tests/cases.test.ts` (23 tests)
 - New Phase 7 tests: pending (public submission, custom fields CRUD, notifications, permissions, attachments, report history)
 - Phase 3 notification tests: `tests/account-requests.test.ts`
 - Session/lifecycle tests: `tests/auth.test.ts`
@@ -332,6 +392,17 @@ This document tracks the implementation status of all features across Phases 1-5
 - Added `reports:manage` and `reports:read` to Express routers (report-routes.ts)
 - All backend TypeScript compiles; `npx tsc --noEmit` passes
 - `npm run build` completes successfully for all routes
+
+### Phase 6 — Discipline Case Management
+- Implemented and verified registration, student lookup, table/search/filters, details/investigation, evidence, eight statuses, reopen rules, and append-only history
+- `GET /api/cases/:caseId` returns the flat legacy shape plus a nested `case`; edits record `{ before, after }`, reopen records `CASE_REOPENED`, and evidence downloads record `EVIDENCE_VIEWED`
+- Fixed a dangling router handler and middleware signature in `backend/reports/report-routes.ts`
+- Fixed the global `requireCustomFields` gate to resolve the session itself, so required registration answers block dashboard data again
+- Fixed `createReport` dedupe keys to use the report reference number and removed the invalid `campus` include (no Prisma relation)
+- Added a notification-outbox due-time grace window to remove a clock-skew delivery race
+- Fixed `tests/public-reports.test.ts` to boot an isolated test server instead of posting to the running dev server / real database
+- Rewrote `tests/cases.test.ts` (23 tests); full suite now 89 passing tests
+- `npx tsc --noEmit` and `npm run build` pass; `npm run db:deploy` reports no pending migrations
 
 ---
 
@@ -413,7 +484,8 @@ This document tracks the implementation status of all features across Phases 1-5
 - Export permissions: TESTED for account CSV/XLSX/PDF
 
 ### Testing
-- Full integration suite: 63 tests pass
+- Full integration suite: 89 tests pass
+- Discipline case tests: `tests/cases.test.ts`
 - New Phase 5 tests: `tests/students.test.ts` and `tests/custom-fields.test.ts`
 - Phase 3 notification tests: `tests/account-requests.test.ts`
 - Session/lifecycle tests: `tests/auth.test.ts`
@@ -474,4 +546,4 @@ This document tracks the implementation status of all features across Phases 1-5
 2. Update IMPLEMENTATION_STATUS.md after each phase
 
 ---
-*Document generated for DUPFIMS Phases 1-5 development tracking*
+*Document generated for DUPFIMS Phases 1-7 development tracking*

@@ -1,21 +1,26 @@
 import "./setup-env";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import { app } from "../backend/server";
 import { prisma } from "../backend/prisma";
 import { resetTestDatabase } from "./helpers/test-db";
+import { createFixtureUser } from "./helpers/fixtures";
+
+let server: Server | undefined;
+let baseUrl: string;
 
 async function publicRequest(path: string, options: {
   method?: string;
   body?: unknown;
   origin?: string;
 } = {}) {
-  const baseOrigin = options.origin ?? "http://localhost:3000";
-  return fetch(`${baseOrigin}${path}`, {
+  return fetch(`${baseUrl}${path}`, {
     method: options.method ?? "GET",
     headers: {
       "content-type": "application/json",
-      ...(options.origin ? { origin: options.origin } : {}),
+      origin: options.origin ?? "http://localhost:3000",
     },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   });
@@ -23,9 +28,35 @@ async function publicRequest(path: string, options: {
 
 before(async () => {
   await resetTestDatabase();
+  // Public report submissions notify the Peace Forum executives, so create the
+  // three recipient accounts before the tests submit reports.
+  await createFixtureUser({
+    fullName: "Peace Forum President",
+    username: "peaceforum.president",
+    roleName: "Peace Forum President",
+    password: "Temp1234",
+  });
+  await createFixtureUser({
+    fullName: "Peace Forum Vice President",
+    username: "peaceforum.vicepresident",
+    roleName: "Peace Forum Vice President",
+    password: "Temp1234",
+  });
+  await createFixtureUser({
+    fullName: "Peace Forum Secretary",
+    username: "peaceforum.secretary",
+    roleName: "Secretary",
+    password: "Temp1234",
+  });
+
+  const listening = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => listening.once("listening", resolve));
+  server = listening;
+  baseUrl = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
 });
 
 after(async () => {
+  server?.close();
   await prisma.$disconnect();
 });
 
@@ -40,14 +71,8 @@ test("public can submit a new report without authentication", async () => {
     origin: "http://localhost:3000",
   });
 
-  // Log the full response for debugging
-  console.log("Status:", response.status);
-  console.log("Headers:", Object.fromEntries(response.headers.entries()));
-  const bodyText = await response.text();
-  console.log("Body:", bodyText);
-  
   assert.equal(response.status, 201);
-  const body = (await response.json()) as { report: { referenceNumber: string; id: string } };
+  const body = JSON.parse(await response.text()) as { report: { referenceNumber: string; id: string } };
   assert.ok(body.report.referenceNumber);
   assert.ok(body.report.id);
 

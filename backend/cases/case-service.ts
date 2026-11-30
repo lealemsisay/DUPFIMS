@@ -83,8 +83,11 @@ function normalizeId(value: string) {
   return value.trim().toUpperCase();
 }
 
-function comparable(value: unknown) {
-  return value instanceof Date ? value.toISOString() : value;
+function comparable(value: unknown): Prisma.InputJsonValue | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  return null;
 }
 
 function campusWhere(actor: CaseActor): Prisma.DisciplinaryCaseWhereInput {
@@ -442,7 +445,9 @@ export async function getCase(actorId: string, caseId: string) {
     where: { id: record.id },
     include: caseDetailInclude,
   });
-  return serializeCaseDetail(updated);
+  const serialized = serializeCaseDetail(updated);
+  // Expose both a flat case object (legacy frontend shape) and a `case` key.
+  return { ...serialized, case: serialized };
 }
 
 export async function createCase(actorId: string, input: CreateCaseInput) {
@@ -554,8 +559,8 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
   const changes: Record<string, unknown> = {
     updatedById: actor.id,
   };
-  const before: Record<string, unknown> = {};
-  const after: Record<string, unknown> = {};
+  const before: Record<string, Prisma.InputJsonValue | null> = {};
+  const after: Record<string, Prisma.InputJsonValue | null> = {};
 
   function change(key: string, value: unknown, beforeValue: unknown) {
     changes[key] = value;
@@ -580,6 +585,7 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
   if (input.decision !== undefined) change("decision", optional(input.decision), record.decision);
 
   let statusChanged = false;
+  let reopened = false;
   if (input.status && input.status !== record.status) {
     if (input.status === "REOPENED") {
       if (record.status !== DisciplinaryCaseStatus.RESOLVED || !optional(input.statusReason)) {
@@ -591,6 +597,7 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
       }
       changes.reopenReason = optional(input.statusReason);
       changes.resolvedAt = null;
+      reopened = true;
     }
     if (input.status === "RESOLVED") changes.resolvedAt = new Date();
     change("status", input.status as DisciplinaryCaseStatus, record.status);
@@ -599,9 +606,12 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
 
   let assignedAt = record.assignedAt;
 
-  const historyDetail: Prisma.InputJsonValue = optional(input.statusReason)
-    ? { caseNumber: record.caseNumber, reason: optional(input.statusReason) }
-    : { caseNumber: record.caseNumber };
+  const statusDetail: Prisma.InputJsonValue = {
+    caseNumber: record.caseNumber,
+    fromStatus: record.status,
+    toStatus: (input.status ?? record.status) as string,
+    ...(optional(input.statusReason) ? { reason: optional(input.statusReason) } : {}),
+  };
 
   return prisma.$transaction(async (tx) => {
     await tx.disciplinaryCase.update({
@@ -616,8 +626,23 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
         caseNumber: record.caseNumber,
         actorId: actor.id,
         action: "CASE_STATUS_CHANGED",
-        detail: historyDetail,
+        detail: statusDetail,
       });
+      if (reopened) {
+        await recordHistory(tx, {
+          caseId: record.id,
+          campusId: record.campusId,
+          caseNumber: record.caseNumber,
+          actorId: actor.id,
+          action: "CASE_REOPENED",
+          detail: {
+            caseNumber: record.caseNumber,
+            fromStatus: record.status,
+            reason: optional(input.statusReason),
+            reopenReason: optional(input.statusReason),
+          },
+        });
+      }
     }
     if (input.findings !== undefined) {
       await recordHistory(tx, {
@@ -671,7 +696,11 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
         caseNumber: record.caseNumber,
         actorId: actor.id,
         action: "CASE_UPDATED",
-        detail: historyDetail,
+        detail: {
+          caseNumber: record.caseNumber,
+          changes: { before, after },
+          ...(optional(input.statusReason) ? { reason: optional(input.statusReason) } : {}),
+        },
       });
     }
     for (const file of evidence) {
@@ -705,7 +734,7 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
 }
 
 export async function getCaseEvidence(actorId: string, caseId: string, evidenceId: string) {
-  const { record } = await findAccessibleCase(actorId, caseId, "case:read");
+  const { actor, record } = await findAccessibleCase(actorId, caseId, "case:read");
   const evidence = await prisma.caseEvidence.findFirst({
     where: { id: evidenceId, caseId: record.id },
     select: {
@@ -719,5 +748,26 @@ export async function getCaseEvidence(actorId: string, caseId: string, evidenceI
   if (!evidence) {
     throw new CaseModuleError("Evidence file not found.", 404, "EVIDENCE_NOT_FOUND");
   }
+  // Record who accessed protected evidence (case history + audit trail).
+  await prisma.$transaction([
+    prisma.caseHistory.create({
+      data: {
+        caseId: record.id,
+        actorId: actor.id,
+        action: "EVIDENCE_VIEWED",
+        detail: { evidenceId: evidence.id, fileName: evidence.fileName },
+      },
+    }),
+    prisma.auditLog.create({
+      data: {
+        actorId: actor.id,
+        campusId: record.campusId,
+        action: "DISCIPLINARY_CASE_EVIDENCE_VIEWED",
+        entityType: "DisciplinaryCase",
+        entityId: record.id,
+        detail: { evidenceId: evidence.id, fileName: evidence.fileName },
+      },
+    }),
+  ]);
   return evidence;
 }

@@ -2,7 +2,6 @@
 
 import {
   ArrowLeft,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -129,7 +128,9 @@ const historyActionLabels: Record<string, string> = {
   CASE_VIEWED: "Case Viewed",
   CASE_UPDATED: "Case Updated",
   CASE_STATUS_CHANGED: "Status Changed",
+  CASE_REOPENED: "Case Reopened",
   EVIDENCE_ADDED: "Evidence Added",
+  EVIDENCE_VIEWED: "Evidence Viewed",
   FINDINGS_RECORDED: "Findings Recorded",
   DECISION_RECORDED: "Decision Recorded",
   INVESTIGATORS_ASSIGNED: "Investigators Assigned",
@@ -229,6 +230,7 @@ export function CasesDetail({
   }, [caseId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount
     void load();
   }, [load]);
 
@@ -600,6 +602,7 @@ function InvestigationTab({
   useEffect(() => {
     clearTimeout(invTimer.current);
     if (invSearch.length < 2) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset results when the query is too short
       setInvResults([]);
       setInvShowDropdown(false);
       return;

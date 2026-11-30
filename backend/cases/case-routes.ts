@@ -10,6 +10,7 @@ import {
   updateCase,
 } from "./case-service";
 import { CaseModuleError } from "./case-errors";
+import { getCaseActor, requireCasePermission } from "./case-access";
 import {
   caseQuerySchema,
   createCaseSchema,
@@ -124,6 +125,10 @@ export function createCaseRouter({
     "/",
     requireSameOrigin,
     run(async (request, response) => {
+      // Enforce authorization before validating the payload so unauthorized
+      // users cannot probe case fields.
+      const actor = await getCaseActor(request.authenticatedUser!.id);
+      requireCasePermission(actor, "case:manage");
       const input = createCaseSchema.parse(request.body);
       response.status(201).json({ case: await createCase(request.authenticatedUser!.id, input) });
     }),

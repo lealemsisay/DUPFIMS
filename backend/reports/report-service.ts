@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- report field values and filters are dynamic JSON payloads. */
 import { prisma } from "../prisma";
 import { randomUUID } from "node:crypto";
 import { StudentModuleError } from "../students/student-errors";
@@ -104,7 +105,7 @@ export async function createReport(input: CreateReportInput) {
     });
 
     for (const exec of executives) {
-      const dedupeKey = `report_submitted_${report.id}_${exec.id}`;
+      const dedupeKey = `report_submitted_${report.referenceNumber}_${exec.id}`;
       await tx.notificationOutbox.upsert({
         where: { dedupeKey },
         update: {},
@@ -156,7 +157,6 @@ export async function getReports(filters: {
     prisma.publicReport.findMany({
       where,
       include: {
-        campus: true,
         answers: {
           include: { field: true },
         },
@@ -175,7 +175,6 @@ export async function getReportById(reportId: string, viewerId: string) {
   const report = await prisma.publicReport.findUnique({
     where: { id: reportId },
     include: {
-      campus: true,
       answers: {
         include: { field: true },
         orderBy: { createdAt: "asc" },

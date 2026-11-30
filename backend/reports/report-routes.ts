@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
+/* eslint-disable @typescript-eslint/no-explicit-any -- report field values and query filters are dynamic JSON payloads. */
 import { ZodError } from "zod";
 import {
   createReport,
@@ -28,8 +29,12 @@ function paramValue(value: string | string[] | undefined) {
 
 export function createReportRouter({
   requireSameOrigin,
+  requireSession,
+  requirePasswordChanged,
 }: {
   requireSameOrigin: Middleware;
+  requireSession?: Middleware;
+  requirePasswordChanged?: Middleware;
 }) {
   const router = Router();
 
@@ -126,6 +131,15 @@ export function createReportRouter({
   // ==========================================
   // REPORT MANAGEMENT (authenticated executives)
   // ==========================================
+
+  // Applied after the public submission route so only management endpoints
+  // require a session and completed password change.
+  if (requireSession) {
+    router.use(requireSession);
+  }
+  if (requirePasswordChanged) {
+    router.use(requirePasswordChanged);
+  }
 
   function requireReportsPermission(permission: string) {
     return (request: Request, response: Response, next: NextFunction) => {
@@ -265,7 +279,7 @@ export function createReportRouter({
 
   router.get(
     "/fields",
-    requireReportFieldsPermission,
+    requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const fields = await getActiveReportFields();
@@ -280,7 +294,7 @@ export function createReportRouter({
   router.post(
     "/fields",
     requireSameOrigin,
-    requireReportFieldsPermission,
+    requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const field = await createReportField({
@@ -365,6 +379,9 @@ export function createReportRouter({
   // Router-level session middleware is intentionally not applied here
 // so that public report submission at /api/reports works without authentication.
 // Authentication is handled per-route via requireReportsPermission below.
+  router.post(
+    "/:reportId/answers",
+    requireReportsPermission("reports:manage"),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const body = request.body as Array<{ fieldId: string; value: string }>;

@@ -22,15 +22,19 @@ export async function enqueueNotification(
       recipientId: input.recipientId,
       title: input.title,
       message: input.message ?? null,
+      nextAttemptAt: new Date(),
     },
   });
 }
 
 export async function processNotificationOutbox(limit = 50) {
+  // Allow a small grace window so rows created moments ago are not skipped
+  // because of drift between the database clock used for the default
+  // `nextAttemptAt` value and the application clock used here.
   const due = await prisma.notificationOutbox.findMany({
     where: {
       status: { in: ["PENDING", "FAILED"] },
-      nextAttemptAt: { lte: new Date() },
+      nextAttemptAt: { lte: new Date(Date.now() + 2000) },
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     take: limit,
