@@ -40,6 +40,17 @@ enum InformationStatus {
   REVIEWED
   ACTIONED
   ARCHIVED
+  RETURNED
+  DETAILS_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum InformationPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
 }
 
 enum StudentSex {
@@ -107,6 +118,7 @@ model User {
   caseAssignments                 CaseInvestigator[]               @relation("CaseInvestigatorAssigner")
   createdCustomFields             RegistrationCustomField[]        @relation("CustomFieldCreatedBy")
   customFieldAnswers              CustomFieldAnswer[]
+  informationHistory              InformationHistory[]             @relation("InformationHistoryActor")
 }
 
 model UniversityVicePresidentPosition {
@@ -435,19 +447,36 @@ model CaseInvestigator {
 }
 
 model InformationSubmission {
-  id          String            @id @default(cuid())
+  id          String               @id @default(cuid())
   title       String
   content     String
-  status      InformationStatus @default(PENDING)
+  category    String               @default("General")
+  priority    InformationPriority  @default(NORMAL)
+  status      InformationStatus    @default(PENDING)
   campusId    String
   createdById String
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  campus      Campus            @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  createdBy   User              @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  campus      Campus               @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  createdBy   User                 @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  history     InformationHistory[]
 
   @@index([campusId, status])
   @@index([createdById])
+}
+
+model InformationHistory {
+  id           String                @id @default(cuid())
+  submissionId String
+  actorId      String?
+  action       String
+  detail       Json?
+  createdAt    DateTime              @default(now())
+  submission   InformationSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  actor        User?                 @relation("InformationHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([submissionId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model Notification {
@@ -553,54 +582,54 @@ model Delegation {
 }
 
 model PublicReport {
-  id              String            @id @default(cuid())
-  referenceNumber String            @unique
-  studentId       String
-  fullName        String
-  phoneNumber     String?
-  campusId        String?
-   department     String?
+  id                 String             @id @default(cuid())
+  referenceNumber    String             @unique
+  studentId          String
+  fullName           String
+  phoneNumber        String?
+  campusId           String?
+  department         String?
   problemDescription String
-  status          PublicReportStatus @default(PENDING)
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  status             PublicReportStatus @default(PENDING)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
 
-  answers         ReportAnswer[]
-  attachments     ReportAttachment[]
+  answers     ReportAnswer[]
+  attachments ReportAttachment[]
 
   @@index([status])
   @@index([createdAt])
 }
 
 model ReportField {
-  id              String              @id @default(cuid())
-  label           String
-  description     String?
-  type            String              @default("TEXT")
-  isRequired      Boolean             @default(true)
-  isActive        Boolean             @default(true)
-  orderNumber     Int                 @default(0)
-  options         String[]            @default([])
-  createdAt       DateTime            @default(now())
-  updatedAt       DateTime            @updatedAt
+  id          String   @id @default(cuid())
+  label       String
+  description String?
+  type        String   @default("TEXT")
+  isRequired  Boolean  @default(true)
+  isActive    Boolean  @default(true)
+  orderNumber Int      @default(0)
+  options     String[] @default([])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  answers         ReportAnswer[]
+  answers ReportAnswer[]
 
   @@index([isActive])
   @@index([type])
 }
 
 model ReportAnswer {
-  id        String            @id @default(cuid())
+  id        String   @id @default(cuid())
   reportId  String
   fieldId   String
   studentId String
   value     String
   fileUrl   String?
-  createdAt DateTime        @default(now())
+  createdAt DateTime @default(now())
 
-  report    PublicReport      @relation(fields: [reportId], references: [id], onDelete: Cascade)
-  field     ReportField       @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  report PublicReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  field  ReportField  @relation(fields: [fieldId], references: [id], onDelete: Cascade)
 
   @@unique([reportId, fieldId, studentId])
   @@index([fieldId])
@@ -608,16 +637,16 @@ model ReportAnswer {
 }
 
 model ReportAttachment {
-  id            String            @id @default(cuid())
-  reportId      String
-  fileName      String
-  mimeType      String
-  size          Int
-  data          Bytes
-  uploadedById  String?
-  createdAt     DateTime        @default(now())
+  id           String   @id @default(cuid())
+  reportId     String
+  fileName     String
+  mimeType     String
+  size         Int
+  data         Bytes
+  uploadedById String?
+  createdAt    DateTime @default(now())
 
-  report        PublicReport    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  report PublicReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
   @@index([reportId, createdAt])
 }
