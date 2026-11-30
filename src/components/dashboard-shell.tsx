@@ -2,6 +2,7 @@
 
 import {
   Bell,
+  Building2,
   ChartNoAxesCombined,
   ClipboardList,
   FileText,
@@ -45,6 +46,7 @@ const navigation = [
     permission: "reports:read",
   },
   { label: "User Management", href: "/dashboard/users", icon: UserRound, permission: "users:read" },
+  { label: "Campus Management", href: "/dashboard/campuses", icon: Building2, permission: "campuses:manage" },
   { label: "Account Requests", href: "/dashboard/account-requests", icon: UserRound, permission: "users:request" },
   { label: "University Settings", href: "/dashboard/settings", icon: Settings, permission: "settings:manage" },
   { label: "My Profile", href: "/dashboard/profile", icon: FileText },

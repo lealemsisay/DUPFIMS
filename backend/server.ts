@@ -516,6 +516,15 @@ app.use(
 );
 
 app.use(
+  "/api/account-requests",
+  createAccountRequestRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
+);
+
+app.use(
   "/api/university-vice-president-positions",
   createPositionRouter({
     requireSession,
