@@ -52,6 +52,7 @@ export type DashboardMetrics = {
       action: string;
       entityType: string;
       createdAt: Date;
+      actor: { fullName: string; username: string } | null;
     }>;
   };
 };

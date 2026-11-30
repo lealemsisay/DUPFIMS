@@ -110,6 +110,7 @@ const roleDefinitions = [
       "information:submit",
       "notifications:read",
       "messages:read",
+      "reports:read",
       "reports:manage",
     ],
   },
