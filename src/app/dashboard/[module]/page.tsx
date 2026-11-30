@@ -124,6 +124,23 @@ export default async function DashboardModulePage({
     );
   }
 
+    if (module === "users") {
+    const managerRole = session.user.roles.find(
+      (role) =>
+        role === "System Administrator" || role === "Peace Forum President",
+    );
+    if (managerRole) return <UserManagement managerRole={managerRole} />;
+    return <AccountRequestWorkspace />;
+  }
+  if (module === "account-requests") return <AccountRequestWorkspace />;
+  if (module === "account-approvals") {
+    if (!session.user.roles.includes("Peace Forum President")) notFound();
+    return <AccountApprovalWorkspace />;
+  }
+  if (module === "campuses") return <CampusManagement />;
+  if (module === "notifications") return <NotificationsWorkspace />;
+
+  
   // ---------- OTHER MODULES (placeholder) ----------
   const Icon = page.icon;
 
