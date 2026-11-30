@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import { prisma } from "../prisma";
+import { campusScopeFilter, getStudentActor } from "./student-access";
 import {
   createStudent,
   exportHeaders,
@@ -77,32 +78,41 @@ export function createStudentRouter({
 
   router.get(
     "/options",
-    run(async (_request, response) => {
+    run(async (request, response) => {
+      const actor = await getStudentActor(request.authenticatedUser!.id);
       const campuses = await prisma.campus.findMany({
-        where: { isActive: true },
+        where:
+          actor.campusIds === null
+            ? { isActive: true }
+            : { id: { in: actor.campusIds }, isActive: true },
         select: { id: true, name: true, code: true },
         orderBy: { name: "asc" },
+        
       });
       const [departments, programs, batches, academicYears] = await Promise.all([
         prisma.student.findMany({
+          where: campusScopeFilter(actor),
           select: { department: true },
           distinct: ["department"],
           orderBy: { department: "asc" },
           take: 200,
         }),
         prisma.student.findMany({
+          where: campusScopeFilter(actor),
           select: { program: true },
           distinct: ["program"],
           orderBy: { program: "asc" },
           take: 200,
         }),
         prisma.student.findMany({
+          where: campusScopeFilter(actor),
           select: { batch: true },
           distinct: ["batch"],
           orderBy: { batch: "asc" },
           take: 200,
         }),
         prisma.student.findMany({
+          where: campusScopeFilter(actor),
           select: { academicYear: true },
           distinct: ["academicYear"],
           orderBy: { academicYear: "asc" },
