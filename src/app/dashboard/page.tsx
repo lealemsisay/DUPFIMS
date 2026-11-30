@@ -101,7 +101,12 @@ export default async function DashboardPage() {
                 <div className="activity-row" key={activity.id}>
                   <span className="activity-dot" aria-hidden="true" />
                   <div className="activity-copy">
-                    <p>{formatActivity(activity.action, activity.entityType)}</p>
+                    <p>
+                      {formatActivity(activity.action, activity.entityType)}
+                      {activity.actor
+                        ? ` · by ${activity.actor.username}`
+                        : " · not signed in"}
+                    </p>
                     <time dateTime={activity.createdAt.toISOString()}>
                       {activity.createdAt.toLocaleString()}
                     </time>

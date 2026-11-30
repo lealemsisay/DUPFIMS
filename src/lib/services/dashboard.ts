@@ -55,6 +55,7 @@ export async function getDashboardMetrics(userId: string) {
           action: true,
           entityType: true,
           createdAt: true,
+          actor: { select: { fullName: true, username: true } },
         },
         orderBy: { createdAt: "desc" },
         take: 8,
