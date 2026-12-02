@@ -1,3 +1,4 @@
+import { createMessageRouter } from "./messages/message-routes";
 import { createInformationRouter } from "./information/information-routes";
 import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
@@ -604,6 +605,11 @@ app.use(
     requirePasswordChanged,
     requireSameOrigin,
   }),
+);
+
+app.use(
+  "/api/messages",
+  createMessageRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
 );
 
 app.get(
