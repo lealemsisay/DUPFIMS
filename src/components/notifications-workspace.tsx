@@ -1,6 +1,7 @@
 "use client";
 
-import { Bell, RefreshCw } from "lucide-react";
+import { Bell, CheckCheck, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { RowActionMenu } from "./row-action-menu";
 
@@ -31,10 +32,30 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return result;
 }
 
+// Choose where a notification should lead, based on its wording.
+function targetFor(notification: NotificationItem) {
+  const text = `${notification.title} ${notification.message ?? ""}`.toLowerCase();
+  if (text.includes("information")) {
+    return { href: "/dashboard/information", label: "Open Information Flow" };
+  }
+  if (text.includes("case")) {
+    return { href: "/dashboard/cases", label: "Open Cases" };
+  }
+  if (text.includes("student")) {
+    return { href: "/dashboard/students", label: "Open Students" };
+  }
+  if (text.includes("account")) {
+    return { href: "/dashboard/account-requests", label: "Open Account Requests" };
+  }
+  return null;
+}
+
 export function NotificationsWorkspace() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [filter, setFilter] = useState<"all" | "unread">("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,13 +79,11 @@ export function NotificationsWorkspace() {
 
   async function setRead(notification: NotificationItem, read: boolean) {
     setError("");
+    setNotice("");
     try {
       await requestJson(
         `/api/notifications/${encodeURIComponent(notification.id)}/read`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({ read }),
-        },
+        { method: "PATCH", body: JSON.stringify({ read }) },
       );
       await load();
     } catch (cause) {
@@ -72,46 +91,111 @@ export function NotificationsWorkspace() {
     }
   }
 
+  async function markAllRead() {
+    setError("");
+    setNotice("");
+    try {
+      await requestJson("/api/notifications/read-all", { method: "PATCH" });
+      setNotice("All notifications marked as read.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update notifications.");
+    }
+  }
+
+  const unreadCount = notifications.filter((item) => !item.readAt).length;
+  const visible =
+    filter === "unread" ? notifications.filter((item) => !item.readAt) : notifications;
+
   return (
     <section className="user-management" aria-labelledby="notifications-title">
       <div className="dashboard-welcome user-management-heading">
         <div>
           <h1 id="notifications-title">Notifications</h1>
-          <p>Personal account and workflow updates.</p>
+          <p>
+            Personal account and workflow updates.{" "}
+            {unreadCount > 0 ? `${unreadCount} unread.` : "You are all caught up."}
+          </p>
         </div>
-        <button type="button" className="user-icon-button" onClick={() => void load()} aria-label="Refresh notifications">
-          <RefreshCw size={16} />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button
+            type="button"
+            className="user-secondary-button"
+            onClick={() => void markAllRead()}
+            disabled={unreadCount === 0}
+          >
+            <CheckCheck size={16} aria-hidden="true" /> Mark all as read
+          </button>
+          <button type="button" className="user-icon-button" onClick={() => void load()} aria-label="Refresh notifications">
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+        <button
+          type="button"
+          className={filter === "all" ? "user-primary-button" : "user-secondary-button"}
+          onClick={() => setFilter("all")}
+        >
+          All ({notifications.length})
+        </button>
+        <button
+          type="button"
+          className={filter === "unread" ? "user-primary-button" : "user-secondary-button"}
+          onClick={() => setFilter("unread")}
+        >
+          Unread ({unreadCount})
         </button>
       </div>
+
       {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+      {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
+
       <section className="user-list-card notification-list" aria-label="Your notifications">
         {loading ? (
           <p className="user-table-message">Loading notifications…</p>
-        ) : notifications.length === 0 ? (
+        ) : visible.length === 0 ? (
           <div className="module-placeholder">
             <Bell aria-hidden="true" size={34} />
-            <h2>No notifications</h2>
+            <h2>{filter === "unread" ? "No unread notifications" : "No notifications"}</h2>
             <p>New account and workflow updates will appear here.</p>
           </div>
-        ) : notifications.map((notification) => (
-          <article className={`notification-item${notification.readAt ? " is-read" : " is-unread"}`} key={notification.id}>
-            <span className="notification-item-icon"><Bell aria-hidden="true" size={17} /></span>
-            <div className="notification-item-content">
-              <strong>{notification.title}</strong>
-              {notification.message ? <p>{notification.message}</p> : null}
-              <time dateTime={notification.createdAt}>{new Date(notification.createdAt).toLocaleString()}</time>
-            </div>
-            <RowActionMenu
-              label={notification.title}
-              actions={[
-                {
-                  label: notification.readAt ? "Mark as unread" : "Mark as read",
-                  onSelect: () => void setRead(notification, !notification.readAt),
-                },
-              ]}
-            />
-          </article>
-        ))}
+        ) : visible.map((notification) => {
+          const target = targetFor(notification);
+          return (
+            <article className={`notification-item${notification.readAt ? " is-read" : " is-unread"}`} key={notification.id}>
+              <span className="notification-item-icon"><Bell aria-hidden="true" size={17} /></span>
+              <div className="notification-item-content">
+                <strong>{notification.title}</strong>
+                {notification.message ? <p>{notification.message}</p> : null}
+                <time dateTime={notification.createdAt}>{new Date(notification.createdAt).toLocaleString()}</time>
+                {target ? (
+                  <p>
+                    <Link
+                      className="module-action-link"
+                      href={target.href}
+                      onClick={() => {
+                        if (!notification.readAt) void setRead(notification, true);
+                      }}
+                    >
+                      {target.label}
+                    </Link>
+                  </p>
+                ) : null}
+              </div>
+              <RowActionMenu
+                label={notification.title}
+                actions={[
+                  {
+                    label: notification.readAt ? "Mark as unread" : "Mark as read",
+                    onSelect: () => void setRead(notification, !notification.readAt),
+                  },
+                ]}
+              />
+            </article>
+          );
+        })}
       </section>
     </section>
   );

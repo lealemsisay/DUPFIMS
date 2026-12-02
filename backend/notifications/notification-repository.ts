@@ -118,3 +118,12 @@ export async function setNotificationReadState(
   if (updated.count !== 1) return false;
   return true;
 }
+
+
+export async function markAllNotificationsRead(recipientId: string) {
+  const result = await prisma.notification.updateMany({
+    where: { recipientId, readAt: null },
+    data: { readAt: new Date() },
+  });
+  return result.count;
+}
