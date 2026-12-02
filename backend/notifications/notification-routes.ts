@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import {
   listNotifications,
+  markAllNotificationsRead,
   setNotificationReadState,
 } from "./notification-repository";
 
@@ -90,6 +91,24 @@ export function createNotificationRouter(middleware: NotificationMiddleware) {
       }
     },
   );
+
+  router.patch(
+  "/read-all",
+  middleware.requireSameOrigin,
+  async (request, response, next) => {
+    if (!hasPermission(request, response)) return;
+    const userId = actorId(request);
+    if (!userId) {
+      response.status(401).json({ error: "Authentication is required." });
+      return;
+    }
+    try {
+      response.json({ ok: true, updated: await markAllNotificationsRead(userId) });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
   return router;
 }
