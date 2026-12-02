@@ -18,6 +18,7 @@ import { NotificationsWorkspace } from "@/components/notifications-workspace";
 import { getAppSession } from "@/lib/backend-api";
 import { CasesList } from "@/components/cases-list";
 import { InformationWorkspace } from "@/components/information-workspace";
+import { MessagesWorkspace } from "@/components/messages-workspace";
 
 const modulePermissions: Record<string, string> = {
   cases: "case:read",
@@ -141,6 +142,7 @@ export default async function DashboardModulePage({
   if (module === "campuses") return <CampusManagement />;
   if (module === "notifications") return <NotificationsWorkspace />;
   if (module === "information") return <InformationWorkspace currentUserId={session.user.id} />;
+  if (module === "messages") return <MessagesWorkspace currentUserId={session.user.id} />;
 
   
   // ---------- OTHER MODULES (placeholder) ----------

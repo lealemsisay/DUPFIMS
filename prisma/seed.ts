@@ -36,6 +36,7 @@ const permissionDefinitions = [
   ["information:manage", "Review and manage information submissions."],
   ["information:review", "Approve, reject, or return information submissions."],
   ["messages:read", "View messages addressed to the user."],
+  ["messages:send", "Send messages to other users."],
   ["reports:read", "View reports for authorized campuses."],
   ["users:manage", "Manage user accounts and role assignments."],
   ["users:read", "View approved account information within authorized scope."],
