@@ -1,3 +1,4 @@
+import { createInformationRouter } from "./information/information-routes";
 import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import express, {
@@ -596,21 +597,13 @@ app.use(
     requireSameOrigin,
   }),
 );
-app.use("/api/information", requireSession, requirePasswordChanged);
-app.get(
-  ["/api/information", "/api/information/:submissionId"],
-  requirePermission("information:read"),
-  moduleNotImplemented("Information flow"),
-);
-app.post(
+app.use(
   "/api/information",
-  requirePermission("information:submit"),
-  moduleNotImplemented("Information flow"),
-);
-app.patch(
-  "/api/information/:submissionId",
-  requirePermission("information:manage"),
-  moduleNotImplemented("Information flow"),
+  createInformationRouter({
+    requireSession,
+    requirePasswordChanged,
+    requireSameOrigin,
+  }),
 );
 
 app.get(
