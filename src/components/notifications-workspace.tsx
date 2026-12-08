@@ -135,27 +135,33 @@ export function NotificationsWorkspace() {
         </div>
       </div>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-        <button
-          type="button"
-          className={filter === "all" ? "user-primary-button" : "user-secondary-button"}
-          onClick={() => setFilter("all")}
-        >
-          All ({notifications.length})
-        </button>
-        <button
-          type="button"
-          className={filter === "unread" ? "user-primary-button" : "user-secondary-button"}
-          onClick={() => setFilter("unread")}
-        >
-          Unread ({unreadCount})
-        </button>
+      <div className="segmented-tabs-bar">
+        <div className="segmented-tabs" role="tablist" aria-label="Notification filter">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "all"}
+            className={`segmented-tab${filter === "all" ? " is-active" : ""}`}
+            onClick={() => setFilter("all")}
+          >
+            All ({notifications.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "unread"}
+            className={`segmented-tab${filter === "unread" ? " is-active" : ""}`}
+            onClick={() => setFilter("unread")}
+          >
+            Unread ({unreadCount})
+          </button>
+        </div>
       </div>
 
       {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
-      <section className="user-list-card notification-list" aria-label="Your notifications">
+      <section className="notification-tray notification-list" aria-label="Your notifications">
         {loading ? (
           <p className="user-table-message">Loading notifications…</p>
         ) : visible.length === 0 ? (

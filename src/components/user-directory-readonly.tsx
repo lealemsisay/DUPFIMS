@@ -94,91 +94,100 @@ export function UserDirectoryReadonly() {
         </div>
       </div>
 
-      <form className="user-filters" onSubmit={submitSearch} role="search">
-        <label className="user-search">
-          <span>Search</span>
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by name, username, or email"
-            aria-label="Search approved accounts"
-          />
-        </label>
-        <button className="user-primary-button" type="submit">
-          Search
-        </button>
-      </form>
-
       {error ? (
         <p className="user-alert is-error" role="alert">
           {error}
         </p>
       ) : null}
 
-      <p className="user-table-secondary">
-        {loading ? "Loading accounts…" : `${total} approved account${total === 1 ? "" : "s"}`}
-      </p>
+      <div className="user-list-card">
+        <header className="user-section-header">
+          <h2>Approved Accounts</h2>
+          <span>
+            {loading ? "Loading accounts…" : `${total} approved account${total === 1 ? "" : "s"}`}
+          </span>
+        </header>
 
-      <div className="user-table-wrap">
-        <table className="user-table">
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Username</th>
-              <th scope="col">Roles</th>
-              <th scope="col">Campuses / units</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((user) => (
-              <tr key={user.id}>
-                <td>{user.fullName}</td>
-                <td>@{user.username}</td>
-                <td>{user.roles.map(({ role }) => role.name).join(", ") || "—"}</td>
-                <td>
-                  {[
-                    ...user.campuses.map(({ campus }) => campus.name),
-                    ...user.organizationalUnits.map(
-                      ({ organizationalUnit }) => organizationalUnit.name,
-                    ),
-                  ].join(", ") || "—"}
-                </td>
-                <td>{statusLabels[user.status] ?? user.status}</td>
-              </tr>
-            ))}
-            {!loading && users.length === 0 ? (
+        <form className="user-filters" onSubmit={submitSearch} role="search">
+          <label className="user-search">
+            <span>Search</span>
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search by name, username, or email"
+              aria-label="Search approved accounts"
+            />
+          </label>
+          <button className="user-primary-button" type="submit">
+            Search
+          </button>
+        </form>
+
+        <div className="user-table-wrap">
+          <table className="user-table">
+            <thead>
               <tr>
-                <td colSpan={5} className="user-table-message">
-                  No approved accounts match this search.
-                </td>
+                <th scope="col">Name</th>
+                <th scope="col">Username</th>
+                <th scope="col">Roles</th>
+                <th scope="col">Campuses / units</th>
+                <th scope="col">Status</th>
               </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {users.map((user) => (
+                <tr key={user.id}>
+                  <td><strong>{user.fullName}</strong></td>
+                  <td>@{user.username}</td>
+                  <td>{user.roles.map(({ role }) => role.name).join(", ") || "—"}</td>
+                  <td>
+                    {[
+                      ...user.campuses.map(({ campus }) => campus.name),
+                      ...user.organizationalUnits.map(
+                        ({ organizationalUnit }) => organizationalUnit.name,
+                      ),
+                    ].join(", ") || "—"}
+                  </td>
+                  <td>
+                    <span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>
+                      {statusLabels[user.status] ?? user.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+              {!loading && users.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="user-table-message">
+                    No approved accounts match this search.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
 
-      <div className="user-pagination">
-        <button
-          className="user-secondary-button"
-          type="button"
-          onClick={() => setPage((value) => Math.max(1, value - 1))}
-          disabled={page <= 1 || loading}
-        >
-          Previous
-        </button>
-        <span>
-          Page {page} of {pageCount}
-        </span>
-        <button
-          className="user-secondary-button"
-          type="button"
-          onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
-          disabled={page >= pageCount || loading}
-        >
-          Next
-        </button>
+        <div className="user-pagination">
+          <span>
+            Page {page} of {pageCount}
+          </span>
+          <div className="user-pagination-controls">
+            <button
+              type="button"
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+              disabled={page <= 1 || loading}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
+              disabled={page >= pageCount || loading}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   );

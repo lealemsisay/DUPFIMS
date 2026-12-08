@@ -305,7 +305,10 @@ export function AccountRequestWorkspace() {
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
       <section className="user-list-card" aria-label="Submitted account requests">
-        <h2 className="user-history-title">My requests</h2>
+        <header className="user-section-header">
+          <h2>My requests</h2>
+          <span>{requests.length} request{requests.length === 1 ? "" : "s"}</span>
+        </header>
         {loading ? (
           <p className="user-table-message">Loading account requests…</p>
         ) : requests.length === 0 ? (
@@ -383,7 +386,10 @@ export function AccountRequestWorkspace() {
 
       {directoryVisible ? (
         <section className="user-list-card" aria-label="Approved account directory">
-          <h2 className="user-history-title">Approved account directory</h2>
+          <header className="user-section-header">
+            <h2>Approved account directory</h2>
+            <span>{users.length} account{users.length === 1 ? "" : "s"}</span>
+          </header>
           {loading ? (
             <p className="user-table-message">Loading approved accounts…</p>
           ) : users.length === 0 ? (

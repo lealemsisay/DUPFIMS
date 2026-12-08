@@ -11,6 +11,8 @@ export type AppSession = {
     name: string;
     mustChangePassword: boolean;
     customFieldsPending: boolean;
+    hasPhoto?: boolean;
+    photoUpdatedAt?: string | null;
     roles: string[];
     permissions: string[];
   };

@@ -1782,7 +1782,7 @@ export function UserManagement({
         ) : null}
       </div>
 
-      <div className="user-pagination" aria-label="Account pagination">
+      <div className="user-pagination is-standalone" aria-label="Account pagination">
         <span>
           {sortedUsers.length === 0
             ? "No accounts"

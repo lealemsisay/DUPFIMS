@@ -177,10 +177,10 @@ function StatusBadge({ status }: { status: CaseStatus }) {
 // ─────────────────────────── Sort Icon ───────────────────────────
 
 function SortIcon({ col, sort, dir }: { col: SortKey; sort: SortKey; dir: SortDir }) {
-  if (sort !== col) return <ArrowUpDown size={12} className="inline ml-1 opacity-30" />;
+  if (sort !== col) return <ArrowUpDown size={12} className="inline ml-1 opacity-60" />;
   return dir === "asc"
-    ? <ArrowUp size={12} className="inline ml-1" style={{ color: "var(--du-green)" }} />
-    : <ArrowDown size={12} className="inline ml-1" style={{ color: "var(--du-green)" }} />;
+    ? <ArrowUp size={12} className="inline ml-1" />
+    : <ArrowDown size={12} className="inline ml-1" />;
 }
 
 // ─────────────────────────── Main Component ───────────────────────────
@@ -301,64 +301,26 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   return (
     <div>
       {/* ── Toolbar ── */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          marginBottom: 16,
-          flexWrap: "wrap",
-        }}
-      >
-        {/* Search */}
-        <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
-          <Search
-            size={15}
-            style={{
-              position: "absolute",
-              left: 10,
-              top: "50%",
-              transform: "translateY(-50%)",
-              color: "var(--muted)",
-              pointerEvents: "none",
-            }}
-          />
-          <input
-            type="search"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search name, ID, phone, case number…"
-            style={{
-              width: "100%",
-              paddingLeft: 32,
-              paddingRight: 10,
-              paddingTop: 8,
-              paddingBottom: 8,
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              fontSize: 13,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              outline: "none",
-            }}
-          />
-        </div>
+      <div className="user-list-card cases-toolbar-card">
+        <div className="user-filters">
+          {/* Search */}
+          <label className="user-search">
+            <Search size={15} aria-hidden="true" />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search name, ID, phone, case number…"
+              aria-label="Search disciplinary cases"
+            />
+          </label>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {/* Campus filter */}
           {campuses.length > 0 && (
             <select
+              aria-label="Filter by campus"
               value={campusId}
               onChange={(e) => { setCampusId(e.target.value); setPage(1); }}
-              style={{
-                border: "1px solid var(--line)",
-                borderRadius: 4,
-                padding: "7px 10px",
-                fontSize: 12,
-                fontFamily: "Arial, Helvetica, sans-serif",
-                color: campusId ? "#263d35" : "var(--muted)",
-                background: "#fff",
-              }}
             >
               <option value="">All campuses</option>
               {campuses.map((c) => (
@@ -369,17 +331,9 @@ export function CasesList({ canManage }: { canManage: boolean }) {
 
           {/* Status filter */}
           <select
+            aria-label="Filter by case status"
             value={status}
             onChange={(e) => { setStatus(e.target.value); setPage(1); }}
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 10px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              color: status ? "#263d35" : "var(--muted)",
-              background: "#fff",
-            }}
           >
             {allStatuses.map((s) => (
               <option key={s.value} value={s.value}>{s.label}</option>
@@ -389,105 +343,64 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           {/* Department filter */}
           <input
             type="text"
+            className="cases-filter-input"
             value={department}
             onChange={(e) => { setDepartment(e.target.value); setPage(1); }}
             placeholder="Department…"
             title="Filter by student department"
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 10px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              width: 120,
-            }}
+            style={{ width: 132 }}
           />
 
           {/* Case type filter */}
           <input
             type="text"
+            className="cases-filter-input"
             value={caseType}
             onChange={(e) => { setCaseType(e.target.value); setPage(1); }}
             placeholder="Case type…"
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 10px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              width: 110,
-            }}
+            style={{ width: 120 }}
           />
 
           {/* Date range */}
-          <input
-            type="date"
-            value={incidentFrom}
-            onChange={(e) => { setIncidentFrom(e.target.value); setPage(1); }}
-            title="Incident from"
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 8px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-            }}
-          />
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>–</span>
-          <input
-            type="date"
-            value={incidentTo}
-            onChange={(e) => { setIncidentTo(e.target.value); setPage(1); }}
-            title="Incident to"
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 8px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-            }}
-          />
+          <div className="cases-date-range">
+            <input
+              type="date"
+              className="cases-filter-input"
+              value={incidentFrom}
+              onChange={(e) => { setIncidentFrom(e.target.value); setPage(1); }}
+              title="Incident from"
+            />
+            <span>–</span>
+            <input
+              type="date"
+              className="cases-filter-input"
+              value={incidentTo}
+              onChange={(e) => { setIncidentTo(e.target.value); setPage(1); }}
+              title="Incident to"
+            />
+          </div>
 
           {/* Clear filters */}
           {hasFilters && (
             <button
               type="button"
+              className="user-secondary-button"
               onClick={clearFilters}
               title="Clear filters"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                border: "1px solid var(--line)",
-                borderRadius: 4,
-                padding: "7px 10px",
-                fontSize: 12,
-                background: "#fff",
-                color: "var(--muted)",
-                cursor: "pointer",
-              }}
             >
-              <X size={12} /> Clear
+              <X size={13} /> Clear
             </button>
           )}
 
           {/* Refresh */}
           <button
             type="button"
+            className="user-icon-button"
             onClick={() => void load()}
             title="Refresh"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "7px 10px",
-              background: "#fff",
-              color: "var(--muted)",
-              cursor: "pointer",
-            }}
+            aria-label="Refresh cases"
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={15} />
           </button>
 
           {/* Register case button */}
@@ -535,217 +448,174 @@ export function CasesList({ canManage }: { canManage: boolean }) {
       )}
 
       {/* ── Table ── */}
-      <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 5, background: "#fff" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, fontFamily: "Arial, Helvetica, sans-serif" }}>
-          <thead>
-            <tr style={{ background: "#f7faf8", borderBottom: "2px solid var(--line)" }}>
-              {/* Full Name */}
-              <th
-                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => handleSort("fullName")}
-              >
-                Full Name <SortIcon col="fullName" sort={sort} dir={dir} />
-              </th>
-              {/* Student ID */}
-              <th
-                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => handleSort("studentId")}
-              >
-                Student ID <SortIcon col="studentId" sort={sort} dir={dir} />
-              </th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Phone Number</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Case Description</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40" }}>Notes</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Block Number</th>
-              <th style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Dorm/Room Number</th>
-              {/* Case ID */}
-              <th
-                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => handleSort("caseNumber")}
-              >
-                Case ID <SortIcon col="caseNumber" sort={sort} dir={dir} />
-              </th>
-              {/* Incident Date */}
-              <th
-                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => handleSort("incidentDate")}
-              >
-                Incident Date <SortIcon col="incidentDate" sort={sort} dir={dir} />
-              </th>
-              {/* Status */}
-              <th
-                style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => handleSort("status")}
-              >
-                Status <SortIcon col="status" sort={sort} dir={dir} />
-              </th>
-              <th style={{ padding: "10px 12px", textAlign: "center", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              Array.from({ length: 5 }).map((_, i) => (
-                <tr key={i} style={{ borderBottom: "1px solid var(--line)" }}>
-                  {Array.from({ length: 11 }).map((__, j) => (
-                    <td key={j} style={{ padding: "12px 12px" }}>
-                      <div style={{ height: 14, background: "#f0f0f0", borderRadius: 3, width: j === 3 ? "80%" : "60%", animation: "pulse 1.5s infinite" }} />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : data.cases.length === 0 ? (
+      <div className="user-list-card">
+        <div className="user-table-wrap">
+          <table className="user-table cases-table">
+            <thead>
               <tr>
-                <td colSpan={11} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-                    <FileX2 size={36} style={{ opacity: 0.3 }} />
-                    <span style={{ fontSize: 14 }}>
-                      {hasFilters ? "No cases match the current filters." : "No disciplinary cases have been registered yet."}
-                    </span>
-                    {hasFilters && (
-                      <button type="button" onClick={clearFilters} className="user-secondary-button" style={{ fontSize: 12 }}>
-                        Clear filters
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ) : (
-              data.cases.map((c) => (
-                <tr
-                  key={c.id}
-                  style={{ borderBottom: "1px solid var(--line)" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f9fbf9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "")}
+                <th
+                  style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+                  onClick={() => handleSort("fullName")}
                 >
-                  <td style={{ padding: "10px 12px", fontWeight: 500, color: "#263d35" }}>{c.student.fullName}</td>
-                  <td style={{ padding: "10px 12px", fontFamily: "monospace", fontSize: 12, color: "#263d35" }}>{c.student.studentId}</td>
-                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.phoneNumber ?? "—"}</td>
-                  <td style={{ padding: "10px 12px", maxWidth: 180 }}>
-                    <span title={c.description} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                      {c.description}
-                    </span>
-                  </td>
-                  <td style={{ padding: "10px 12px", maxWidth: 140, color: "var(--muted)" }}>
-                    {c.notes ? (
-                      <span title={c.notes} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                        {c.notes}
+                  Full Name <SortIcon col="fullName" sort={sort} dir={dir} />
+                </th>
+                <th
+                  style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+                  onClick={() => handleSort("studentId")}
+                >
+                  Student ID <SortIcon col="studentId" sort={sort} dir={dir} />
+                </th>
+                <th style={{ whiteSpace: "nowrap" }}>Phone Number</th>
+                <th>Case Description</th>
+                <th>Notes</th>
+                <th style={{ whiteSpace: "nowrap" }}>Block Number</th>
+                <th style={{ whiteSpace: "nowrap" }}>Dorm/Room Number</th>
+                <th
+                  style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+                  onClick={() => handleSort("caseNumber")}
+                >
+                  Case ID <SortIcon col="caseNumber" sort={sort} dir={dir} />
+                </th>
+                <th
+                  style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+                  onClick={() => handleSort("incidentDate")}
+                >
+                  Incident Date <SortIcon col="incidentDate" sort={sort} dir={dir} />
+                </th>
+                <th
+                  style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+                  onClick={() => handleSort("status")}
+                >
+                  Status <SortIcon col="status" sort={sort} dir={dir} />
+                </th>
+                <th style={{ textAlign: "center", whiteSpace: "nowrap" }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                Array.from({ length: 5 }).map((_, i) => (
+                  <tr key={i}>
+                    {Array.from({ length: 11 }).map((__, j) => (
+                      <td key={j}>
+                        <div style={{ height: 14, background: "#f0f0f0", borderRadius: 3, width: j === 3 ? "80%" : "60%", animation: "pulse 1.5s infinite" }} />
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              ) : data.cases.length === 0 ? (
+                <tr>
+                  <td colSpan={11} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                      <FileX2 size={36} style={{ opacity: 0.3 }} />
+                      <span style={{ fontSize: 14 }}>
+                        {hasFilters ? "No cases match the current filters." : "No disciplinary cases have been registered yet."}
                       </span>
-                    ) : "—"}
-                  </td>
-                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.block ?? "—"}</td>
-                  <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>
-                    {[c.student.dormitory, c.student.room].filter(Boolean).join(" / ") || "—"}
-                  </td>
-                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
-                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "var(--du-green-dark)", fontWeight: 600 }}>{c.caseNumber}</span>
-                  </td>
-                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap", color: "var(--muted)" }}>{formatDate(c.incidentDate)}</td>
-                  <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
-                    <StatusBadge status={c.status} />
-                  </td>
-                  <td style={{ padding: "10px 12px", textAlign: "center" }}>
-                    <RowActionMenu
-                      label={c.caseNumber}
-                      actions={[
-                        {
-                          label: "View Details",
-                          onSelect: () => router.push(`/dashboard/cases/${c.id}`),
-                        },
-                        ...(canManage
-                          ? [
-                              {
-                                label: "Edit Case",
-                                onSelect: () => router.push(`/dashboard/cases/${c.id}`),
-                              },
-                            ]
-                          : []),
-                      ]}
-                    />
+                      {hasFilters && (
+                        <button type="button" onClick={clearFilters} className="user-secondary-button" style={{ fontSize: 12 }}>
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : (
+                data.cases.map((c) => (
+                  <tr key={c.id} className="cases-table-row">
+                    <td><strong>{c.student.fullName}</strong></td>
+                    <td><span className="cases-id-mono">{c.student.studentId}</span></td>
+                    <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.phoneNumber ?? "—"}</td>
+                    <td style={{ maxWidth: 200 }}>
+                      <span title={c.description} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                        {c.description}
+                      </span>
+                    </td>
+                    <td style={{ maxWidth: 160, color: "var(--muted)" }}>
+                      {c.notes ? (
+                        <span title={c.notes} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                          {c.notes}
+                        </span>
+                      ) : "—"}
+                    </td>
+                    <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.block ?? "—"}</td>
+                    <td style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>
+                      {[c.student.dormitory, c.student.room].filter(Boolean).join(" / ") || "—"}
+                    </td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      <span className="cases-id-mono">{c.caseNumber}</span>
+                    </td>
+                    <td style={{ whiteSpace: "nowrap", color: "var(--muted)" }}>{formatDate(c.incidentDate)}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      <StatusBadge status={c.status} />
+                    </td>
+                    <td style={{ textAlign: "center" }}>
+                      <RowActionMenu
+                        label={c.caseNumber}
+                        actions={[
+                          {
+                            label: "View Details",
+                            onSelect: () => router.push(`/dashboard/cases/${c.id}`),
+                          },
+                          ...(canManage
+                            ? [
+                                {
+                                  label: "Edit Case",
+                                  onSelect: () => router.push(`/dashboard/cases/${c.id}`),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
 
-      {/* ── Pagination ── */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginTop: 14,
-          gap: 12,
-          flexWrap: "wrap",
-          fontFamily: "Arial, Helvetica, sans-serif",
-          fontSize: 12,
-          color: "var(--muted)",
-        }}
-      >
-        <span>
-          {data.total === 0
-            ? "No cases"
-            : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, data.total)} of ${data.total} case${data.total !== 1 ? "s" : ""}`}
-        </span>
-
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          <select
-            value={pageSize}
-            onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              background: "#fff",
-            }}
-          >
-            {[10, 25, 50].map((n) => (
-              <option key={n} value={n}>{n} per page</option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1 || loading}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              background: "#fff",
-              cursor: page <= 1 ? "not-allowed" : "pointer",
-              opacity: page <= 1 ? 0.4 : 1,
-            }}
-          >
-            <ChevronLeft size={15} />
-          </button>
-
-          <span style={{ minWidth: 60, textAlign: "center" }}>
-            Page {page} of {data.pageCount}
+        {/* ── Pagination ── */}
+        <div className="user-pagination">
+          <span>
+            {data.total === 0
+              ? "No cases"
+              : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, data.total)} of ${data.total} case${data.total !== 1 ? "s" : ""}`}
           </span>
 
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.min(data.pageCount, p + 1))}
-            disabled={page >= data.pageCount || loading}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              background: "#fff",
-              cursor: page >= data.pageCount ? "not-allowed" : "pointer",
-              opacity: page >= data.pageCount ? 0.4 : 1,
-            }}
-          >
-            <ChevronRight size={15} />
-          </button>
+          <div className="user-pagination-controls">
+            <select
+              aria-label="Cases per page"
+              value={pageSize}
+              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+            >
+              {[10, 25, 50].map((n) => (
+                <option key={n} value={n}>{n} per page</option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page <= 1 || loading}
+              aria-label="Previous page"
+            >
+              <ChevronLeft size={15} />
+              Previous
+            </button>
+
+            <span style={{ minWidth: 74, textAlign: "center" }}>
+              Page {page} of {data.pageCount}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(data.pageCount, p + 1))}
+              disabled={page >= data.pageCount || loading}
+              aria-label="Next page"
+            >
+              Next
+              <ChevronRight size={15} />
+            </button>
+          </div>
         </div>
       </div>
     </div>

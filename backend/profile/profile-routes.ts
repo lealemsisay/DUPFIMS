@@ -22,6 +22,41 @@ class ProfileError extends Error {
 const photoMimeTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 
+type PhotoMimeType = (typeof photoMimeTypes)[number];
+
+function detectImageMimeType(bytes: Buffer): PhotoMimeType | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 6) {
+    const header = bytes.subarray(0, 6).toString("ascii");
+    if (header === "GIF87a" || header === "GIF89a") {
+      return "image/gif";
+    }
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
 const SYSTEM_ADMIN = "System Administrator";
 const UNIVERSITY_PRESIDENT = "University President";
 const CHAIRMAN = "President's Office Chairman";
@@ -256,6 +291,7 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
         if (!user?.profilePhoto || !user.profilePhotoMimeType) { response.status(404).json({ error: "No profile photo has been uploaded." }); return; }
         response.setHeader("Content-Type", user.profilePhotoMimeType);
         response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Last-Modified", (user.profilePhotoUpdatedAt ?? new Date()).toUTCString());
         response.send(user.profilePhoto); return;
       }
@@ -312,6 +348,7 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
       }
       response.setHeader("Content-Type", user.profilePhotoMimeType);
       response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader(
         "Last-Modified",
         (user.profilePhotoUpdatedAt ?? new Date()).toUTCString(),
@@ -353,13 +390,21 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
       if (data.length === 0 || data.length > MAX_PHOTO_BYTES) {
         throw new ProfileError("Choose an image smaller than 2 MB.", 400, "INVALID_PHOTO");
       }
+      const detectedMime = detectImageMimeType(data);
+      if (!detectedMime || detectedMime !== input.mimeType) {
+        throw new ProfileError(
+          "Upload a valid JPEG, PNG, GIF, or WebP image file.",
+          400,
+          "INVALID_PHOTO",
+        );
+      }
       const userId = request.authenticatedUser!.id;
       await prisma.$transaction(async (tx) => {
         await tx.user.update({
           where: { id: userId },
           data: {
             profilePhoto: data,
-            profilePhotoMimeType: input.mimeType,
+            profilePhotoMimeType: detectedMime,
             profilePhotoUpdatedAt: new Date(),
           },
         });

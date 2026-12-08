@@ -58,26 +58,30 @@ export function AuditLogsWorkspace() {
       <div className="dashboard-welcome"><div><h1 id="audit-logs-title">Audit Logs</h1><p>Immutable system activity · {retentionMonths}-month minimum retention · no automatic deletion</p></div>
         <button type="button" className="user-icon-button" aria-label="Refresh audit logs" onClick={() => void load()}><RefreshCw size={16} /></button></div>
 
-      <div className="user-filters audit-log-filters" role="search">
-        <label><span>Search</span><div className="user-search"><Search size={14} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Actor, action, entity, ID" /></div></label>
-        <label><span>Category</span><select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>{categories.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label><span>Action</span><input value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. LOGIN" /></label>
-        <label><span>Entity type</span><input value={entityType} onChange={(e) => setEntityType(e.target.value)} placeholder="User, Student…" /></label>
-        <label><span>From</span><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        <label><span>To</span><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-      </div>
-
       {error ? <p role="alert" className="dashboard-signout-error">{error}</p> : null}
-      {loading ? <p className="messaging-empty">Loading audit logs…</p> : null}
-      {!loading && entries.length === 0 ? <p className="messaging-empty">No permitted audit records match.</p> : null}
 
-      {entries.length ? (
-        <div className="user-table-wrap audit-log-table-wrap">
-          <table className="user-table audit-log-table"><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Entity</th><th>Scope</th><th>Details</th></tr></thead>
-            <tbody>{entries.map((entry) => <tr key={entry.id}><td>{new Date(entry.createdAt).toLocaleString()}</td><td>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System / unknown"}</td><td><code>{entry.action}</code></td><td>{entry.entityType}{entry.entityId ? <><br /><small>{entry.entityId}</small></> : null}</td><td>{entry.scope}</td><td><pre className="audit-log-detail">{entry.detail ? JSON.stringify(entry.detail, null, 2) : "—"}</pre></td></tr>)}</tbody>
-          </table>
+      <div className="user-list-card">
+        <div className="user-filters audit-log-filters" role="search">
+          <label><span>Search</span><div className="user-search"><Search size={14} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Actor, action, entity, ID" /></div></label>
+          <label><span>Category</span><select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>{categories.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label><span>Action</span><input value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. LOGIN" /></label>
+          <label><span>Entity type</span><input value={entityType} onChange={(e) => setEntityType(e.target.value)} placeholder="User, Student…" /></label>
+          <label><span>From</span><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label><span>To</span><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         </div>
-      ) : null}
+
+        {loading ? (
+          <p className="messaging-empty">Loading audit logs…</p>
+        ) : entries.length === 0 ? (
+          <p className="messaging-empty">No permitted audit records match.</p>
+        ) : (
+          <div className="user-table-wrap audit-log-table-wrap">
+            <table className="user-table audit-log-table"><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Entity</th><th>Scope</th><th>Details</th></tr></thead>
+              <tbody>{entries.map((entry) => <tr key={entry.id}><td>{new Date(entry.createdAt).toLocaleString()}</td><td>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System / unknown"}</td><td><code>{entry.action}</code></td><td>{entry.entityType}{entry.entityId ? <><br /><small>{entry.entityId}</small></> : null}</td><td>{entry.scope}</td><td><pre className="audit-log-detail">{entry.detail ? JSON.stringify(entry.detail, null, 2) : "—"}</pre></td></tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

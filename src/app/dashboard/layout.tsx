@@ -20,11 +20,16 @@ export default async function DashboardLayout({
     redirect("/complete-profile");
   }
 
+  const photoUrl = session.user.hasPhoto
+    ? `/api/profile/photo?v=${encodeURIComponent(session.user.photoUpdatedAt ?? "")}`
+    : null;
+
   return (
     <DashboardShell
       userName={session.user.name ?? session.user.email ?? "University user"}
       userEmail={session.user.email ?? ""}
       permissions={session.user.permissions}
+      photoUrl={photoUrl}
     >
       {children}
     </DashboardShell>
