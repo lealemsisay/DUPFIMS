@@ -15,7 +15,6 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { PasswordInput } from "./password-input";
 import { RowActionMenu } from "./row-action-menu";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -365,7 +364,6 @@ export function UserManagement({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const router = useRouter();
   const organizationalRoleNames = useMemo(
     () =>
       new Set([
@@ -900,7 +898,7 @@ export function UserManagement({
       });
       setCreateOpen(false);
       setNotice(
-        "Leadership account created. The user must change the temporary password at first login.",
+        "Leadership account request submitted. It remains pending until authorized by the President's Office Chairman.",
       );
       await refreshData();
     } catch (cause) {
@@ -1408,9 +1406,6 @@ export function UserManagement({
     title: string,
     sectionRequests: AccountRequestSummary[],
   ) {
-    const canDecide = sectionRequests.some(
-      (request) => request.status === "PENDING_APPROVAL",
-    );
     return (
       <section className="user-list-card" aria-label={title} key={key}>
         <header className="user-section-header">
@@ -1442,16 +1437,6 @@ export function UserManagement({
                     label: "View request details",
                     onSelect: () => setRequestPanel(request),
                   },
-                  ...(canDecide && request.status === "PENDING_APPROVAL"
-                    ? [
-                        {
-                          label: "Review in account approval",
-                          onSelect: () => {
-                            router.push("/dashboard/account-approvals");
-                          },
-                        },
-                      ]
-                    : []),
                 ];
                 return (
                   <tr key={request.id}>
@@ -1837,9 +1822,10 @@ export function UserManagement({
         >
           <form className="user-form" onSubmit={submitCreateUser}>
             <p className="user-dialog-copy">
-              Initial institutional leadership accounts are provisioned directly by
-              the System Administrator. The user must change the temporary
-              password at first login.
+              Initial institutional leadership accounts are submitted as pending
+              requests by the System Administrator and remain inactive until
+              authorized by the President&apos;s Office Chairman. The user must
+              change the temporary password at first login after activation.
             </p>
             <div className="user-form-grid">
               <label>Full name<input required minLength={2} maxLength={160} value={createForm.fullName} onChange={(event) => setCreateField("fullName", event.target.value)} autoComplete="name" /></label>
@@ -2076,7 +2062,8 @@ export function UserManagement({
             ) : null}
             {requestPanel.status === "PENDING_APPROVAL" ? (
               <p className="user-dialog-copy">
-                Pending requests are reviewed in the Account Approval workspace.
+                Pending requests are awaiting President&apos;s Office Chairman
+                authorization.
               </p>
             ) : null}
           </div>

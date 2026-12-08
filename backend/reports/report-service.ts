@@ -2,6 +2,7 @@
 import { prisma } from "../prisma";
 import { randomUUID } from "node:crypto";
 import { StudentModuleError } from "../students/student-errors";
+import { getStudentActor, type StudentActor } from "../students/student-access";
 
 export interface CreateReportInput {
   studentId: string;
@@ -124,13 +125,29 @@ export async function createReport(input: CreateReportInput) {
   return report;
 }
 
-export async function getReports(filters: {
+function assertReportCampusAccess(
+  actor: StudentActor,
+  campusId: string | null | undefined,
+) {
+  if (actor.campusIds === null) return;
+  if (!campusId || !actor.campusIds.includes(campusId)) {
+    throw new StudentModuleError(
+      "You are not authorized to access that report.",
+      403,
+      "REPORT_ACCESS_DENIED",
+    );
+  }
+}
+
+export async function getReports(actorId: string, filters: {
   status?: string;
   campusId?: string;
   search?: string;
   page?: number;
   pageSize?: number;
 }) {
+  const actor = await getStudentActor(actorId);
+  if (filters.campusId) assertReportCampusAccess(actor, filters.campusId);
   const { status, campusId, search, page, pageSize } = filters;
 
   const where: any = {};
@@ -138,7 +155,11 @@ export async function getReports(filters: {
   if (status) {
     where.status = status;
   }
-  if (campusId) {
+  if (actor.campusIds !== null) {
+    // Scoped readers only ever see reports from their authorized campuses.
+    // Unscoped (campusId = null) reports are treated as university-wide.
+    where.campusId = { in: actor.campusIds };
+  } else if (campusId) {
     where.campusId = campusId;
   }
   if (search) {
@@ -168,10 +189,20 @@ export async function getReports(filters: {
     }) as any,
   ]);
 
+  await prisma.auditLog.create({
+    data: {
+      actorId,
+      action: "REPORTS_ACCESSED",
+      entityType: "PublicReport",
+      detail: { filters: { status, campusId, search, page: pageNum }, returned: total },
+    },
+  });
+
   return { total, reports };
 }
 
 export async function getReportById(reportId: string, viewerId: string) {
+  const actor = await getStudentActor(viewerId);
   const report = await prisma.publicReport.findUnique({
     where: { id: reportId },
     include: {
@@ -188,6 +219,16 @@ export async function getReportById(reportId: string, viewerId: string) {
   if (!report) {
     throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
   }
+  assertReportCampusAccess(actor, report.campusId);
+  await prisma.auditLog.create({
+    data: {
+      actorId: viewerId,
+      campusId: report.campusId ?? null,
+      action: "REPORT_VIEWED",
+      entityType: "PublicReport",
+      entityId: report.id,
+    },
+  });
 
   return report;
 }
@@ -197,10 +238,32 @@ export async function updateReportStatus(
   status: string,
   actorId: string,
 ) {
-  const report = await prisma.publicReport.update({
+  const actor = await getStudentActor(actorId);
+  const existing = await prisma.publicReport.findUnique({
     where: { id: reportId },
-    data: { status: status as any },
-  }) as any;
+    select: { id: true, campusId: true, status: true },
+  });
+  if (!existing) {
+    throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+  }
+  assertReportCampusAccess(actor, existing.campusId);
+  const report = await prisma.$transaction(async (tx) => {
+    const updated = (await tx.publicReport.update({
+      where: { id: reportId },
+      data: { status: status as any },
+    })) as any;
+    await tx.auditLog.create({
+      data: {
+        actorId,
+        campusId: existing.campusId ?? null,
+        action: "REPORT_STATUS_CHANGED",
+        entityType: "PublicReport",
+        entityId: reportId,
+        detail: { previousStatus: existing.status, newStatus: status },
+      },
+    });
+    return updated;
+  });
 
   return report;
 }
@@ -236,6 +299,16 @@ export async function assignExecutive(
       recipientId: executiveId,
       title: "Report Assigned",
       message: "Report has been assigned for review",
+    },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId,
+      action: "REPORT_ASSIGNED",
+      entityType: "PublicReport",
+      entityId: reportId,
+      detail: { assignedTo: executiveId },
     },
   });
 

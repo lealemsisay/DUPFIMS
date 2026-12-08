@@ -14,15 +14,15 @@ import {
   type accountRequestListSchema,
 } from "./account-request-validation";
 import {
+  allowedTargetRoleNamesForActor,
+  creatorTargetRoleNames,
   organizationalUnitRoleNames,
-  universityLeadershipRoleNames,
+  universityWideCampusRoleNames,
+  type AccountCreatorRole,
 } from "./assignable-roles";
 import type { z } from "zod";
 
-type AccountRequestRole =
-  | "Peace Forum President"
-  | "Peace Forum Vice President"
-  | "Secretary";
+type AccountRequestRole = AccountCreatorRole;
 
 type RequestActorRole = {
   name: string;
@@ -39,18 +39,32 @@ export class AccountRequestServiceError extends Error {
   }
 }
 
+/**
+ * Loads the actor from PostgreSQL and derives their account-request role and
+ * allowed target roles. Routes use this so role names are never taken from the
+ * request body.
+ */
+export async function resolveAccountRequestActor(userId: string) {
+  const roles = await loadActorRoles(userId);
+  if (!roles) {
+    throw new AccountRequestServiceError("Authentication is required.", 401);
+  }
+  return getAccountRequestActor(roles);
+}
+
 export function getAccountRequestActor(roles: RequestActorRole[]) {
+  const allowedTargetRoles = allowedTargetRoleNamesForActor(roles);
   const creatorRole = roles.find(
     ({ name, permissions }) =>
-      ["Peace Forum President", "Peace Forum Vice President", "Secretary"].includes(
-        name,
-      ) && permissions.includes("users:request"),
+      Object.hasOwn(creatorTargetRoleNames, name) &&
+      permissions.includes("users:request"),
   );
   const approverRole = roles.find(
     ({ name, permissions }) =>
-      name === "Peace Forum President" && permissions.includes("users:approve"),
+      name === "President's Office Chairman" &&
+      permissions.includes("users:approve"),
   );
-  if (!creatorRole && !approverRole) {
+  if ((!creatorRole || allowedTargetRoles.size === 0) && !approverRole) {
     throw new AccountRequestServiceError(
       "You are not authorized to submit or review account requests.",
       403,
@@ -59,33 +73,103 @@ export function getAccountRequestActor(roles: RequestActorRole[]) {
   return {
     role: (approverRole?.name ?? creatorRole?.name) as AccountRequestRole,
     canApprove: Boolean(approverRole),
-    canRequest: Boolean(creatorRole),
+    canRequest: Boolean(creatorRole && allowedTargetRoles.size > 0),
+    allowedTargetRoles,
   };
 }
 
-function assertCanSubmit(role: AccountRequestRole) {
-  if (!["Peace Forum President", "Peace Forum Vice President", "Secretary"].includes(role)) {
+/**
+ * Loads the actor's real role and permission set from PostgreSQL. Caller-supplied
+ * role names are never trusted for authorization.
+ */
+async function loadActorRoles(userId: string): Promise<RequestActorRole[] | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      status: true,
+      roles: {
+        select: {
+          role: {
+            select: {
+              name: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!user || user.status !== "ACTIVE") return null;
+  return user.roles.map(({ role }) => ({
+    name: role.name,
+    permissions: role.permissions.map(({ permission }) => permission.key),
+  }));
+}
+
+async function requireAccountCreator(userId: string, targetRoleId?: string) {
+  const roles = await loadActorRoles(userId);
+  if (!roles) {
     throw new AccountRequestServiceError(
-      "Only the Peace Forum President, Vice President, or Secretary can submit account requests.",
+      "Only authorized account creators can submit account requests.",
+      403,
+    );
+  }
+  const allowedTargetRoles = allowedTargetRoleNamesForActor(roles);
+  if (allowedTargetRoles.size === 0) {
+    throw new AccountRequestServiceError(
+      "Only authorized account creators can submit account requests.",
+      403,
+    );
+  }
+  if (targetRoleId) {
+    const targetRole = await prisma.role.findUnique({
+      where: { id: targetRoleId },
+      select: { name: true },
+    });
+    if (!targetRole || !allowedTargetRoles.has(targetRole.name)) {
+      throw new AccountRequestServiceError(
+        "Your role is not authorized to create pending accounts for the selected role.",
+        403,
+      );
+    }
+  }
+  return allowedTargetRoles;
+}
+
+async function requireChairmanAuthorizer(userId: string) {
+  const roles = await loadActorRoles(userId);
+  const isChairman =
+    roles?.some(
+      ({ name, permissions }) =>
+        name === "President's Office Chairman" &&
+        permissions.includes("users:approve"),
+    ) ?? false;
+  if (!isChairman) {
+    throw new AccountRequestServiceError(
+      "Only the President's Office Chairman can decide account requests.",
       403,
     );
   }
 }
 
-async function validateInput(input: AccountRequestInput) {
+async function validateInput(
+  input: AccountRequestInput,
+  allowedTargetRoles: Set<string>,
+) {
   const role = await prisma.role.findUnique({
     where: { id: input.roleId },
     select: { id: true, name: true },
   });
-  const universityLeadershipRoles = universityLeadershipRoleNames as readonly string[];
-  if (
-    !role ||
-    role.name === "System Administrator" ||
-    universityLeadershipRoles.includes(role.name)
-  ) {
+  if (!role || role.name === "System Administrator") {
     throw new AccountRequestServiceError(
-      "The selected role cannot be requested. Initial institutional leadership accounts are provisioned by the System Administrator.",
+      "The selected role cannot be requested.",
       400,
+    );
+  }
+  if (!allowedTargetRoles.has(role.name)) {
+    throw new AccountRequestServiceError(
+      "Your role is not authorized to request accounts for the selected role.",
+      403,
     );
   }
 
@@ -112,6 +196,15 @@ async function validateInput(input: AccountRequestInput) {
       );
     }
   }
+  if (
+    (universityWideCampusRoleNames as readonly string[]).includes(role.name) &&
+    input.campusId
+  ) {
+    throw new AccountRequestServiceError(
+      "This role serves all campuses and cannot be assigned to a single campus.",
+      400,
+    );
+  }
   if (requiresUnit && !input.campusId) {
     throw new AccountRequestServiceError(
       "A campus is required for organizational unit account requests.",
@@ -130,29 +223,93 @@ async function validateInput(input: AccountRequestInput) {
       400,
     );
   }
+
+  const requiresPosition = role.name === "University Vice President";
+  const positionId = input.positionId ?? null;
+  if (requiresPosition !== Boolean(positionId)) {
+    throw new AccountRequestServiceError(
+      requiresPosition
+        ? "Select one of the five configured University Vice President positions for this account."
+        : "A University Vice President position cannot be selected for this role.",
+      400,
+    );
+  }
+  if (requiresPosition && positionId) {
+    const president = await prisma.user.findFirst({
+      where: {
+        status: "ACTIVE",
+        roles: { some: { role: { name: "Peace Forum President" } } },
+      },
+      select: { id: true },
+    });
+    if (!president) {
+      throw new AccountRequestServiceError(
+        "Provision the Peace Forum President account before creating University Vice President accounts.",
+        409,
+      );
+    }
+    const position = await prisma.universityVicePresidentPosition.findUnique({
+      where: { id: positionId },
+      select: { id: true, isActive: true, assignedUserId: true },
+    });
+    if (!position) {
+      throw new AccountRequestServiceError(
+        "University Vice President position not found.",
+        404,
+      );
+    }
+    if (!position.isActive) {
+      throw new AccountRequestServiceError(
+        "Deactivated positions cannot be assigned. Activate the position first.",
+        409,
+      );
+    }
+    if (position.assignedUserId) {
+      throw new AccountRequestServiceError(
+        "This position is already assigned to another University Vice President account.",
+        409,
+      );
+    }
+  }
 }
 
 async function toRepositoryInput(
-  input: z.infer<typeof accountRequestInputSchema>,
+  input: z.input<typeof accountRequestInputSchema>,
+  allowedTargetRoles: Set<string>,
 ) {
-  const { password, ...details } = input;
-  await validateInput(input);
+  const parsed = accountRequestInputSchema.parse(input);
+  const { password, ...details } = parsed;
+  await validateInput(parsed, allowedTargetRoles);
   return {
     ...details,
     passwordHash: await hashPassword(password),
   };
 }
 
-export async function getRequestFormOptions() {
-  const [roles, campuses, organizationalUnits] = await prisma.$transaction([
+export async function getRequestFormOptions(actorId?: string) {
+  let allowedNames: string[] | null = null;
+  if (actorId) {
+    const actor = await resolveAccountRequestActor(actorId);
+    allowedNames = [...actor.allowedTargetRoles];
+  }
+  const canRequestVicePresident =
+    allowedNames?.includes("University Vice President") ?? false;
+
+  const [roles, campuses, organizationalUnits, positions] = await Promise.all([
     prisma.role.findMany({
       where: {
-        name: {
-          notIn: [
-            "System Administrator",
-            ...(universityLeadershipRoleNames as readonly string[]),
-          ],
-        },
+        name: allowedNames
+          ? { in: allowedNames }
+          : {
+              notIn: [
+                "System Administrator",
+                "Peace Forum President",
+                "University President",
+                "University Vice President",
+                "President's Office Chairman",
+                "President's Office Staff",
+              ],
+            },
       },
       select: { id: true, name: true },
       orderBy: { name: "asc" },
@@ -166,17 +323,26 @@ export async function getRequestFormOptions() {
       select: { id: true, name: true },
       orderBy: { name: "asc" },
     }),
+    canRequestVicePresident
+      ? prisma.universityVicePresidentPosition.findMany({
+          where: { isActive: true, assignedUserId: null },
+          select: { id: true, positionNumber: true, title: true },
+          orderBy: { positionNumber: "asc" },
+        })
+      : Promise.resolve([]),
   ]);
-  return { roles, campuses, organizationalUnits };
+  return { roles, campuses, organizationalUnits, positions };
 }
 
 export async function submitAccountRequest(
   requesterId: string,
-  role: AccountRequestRole,
-  input: z.infer<typeof accountRequestInputSchema>,
+  _role: AccountRequestRole,
+  input: z.input<typeof accountRequestInputSchema>,
 ) {
-  assertCanSubmit(role);
-  const normalized = await toRepositoryInput(input);
+  // The declared role is ignored for authorization; the database is the source
+  // of truth. Unauthorized creators and forged role labels are rejected.
+  const allowedTargetRoles = await requireAccountCreator(requesterId);
+  const normalized = await toRepositoryInput(input, allowedTargetRoles);
   return createAccountRequest(requesterId, normalized);
 }
 
@@ -206,25 +372,23 @@ export async function getRequestForActor(
 export async function decideRequest(
   requestId: string,
   actorId: string,
-  canApprove: boolean,
+  _canApprove: boolean,
   input: z.infer<typeof accountRequestDecisionSchema>,
 ) {
-  if (!canApprove) {
-    throw new AccountRequestServiceError(
-      "Only the Peace Forum President can decide account requests.",
-      403,
-    );
-  }
+  // President's Office Chairman is the SOLE authorizer. Verify actor identity +
+  // role on the backend; never trust a passed canApprove flag or rely on UI.
+  await requireChairmanAuthorizer(actorId);
   return decideAccountRequest(requestId, actorId, input.decision, input.reason);
 }
 
 export async function resubmitAccountRequest(
   requestId: string,
   requesterId: string,
-  role: AccountRequestRole,
-  input: z.infer<typeof accountRequestInputSchema>,
+  _role: AccountRequestRole,
+  input: z.input<typeof accountRequestInputSchema>,
 ) {
-  assertCanSubmit(role);
-  const normalized = await toRepositoryInput(input);
+  const allowedTargetRoles = await requireAccountCreator(requesterId);
+  const normalized = await toRepositoryInput(input, allowedTargetRoles);
   return updateReturnedAccountRequest(requestId, requesterId, normalized);
 }
+

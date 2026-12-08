@@ -1,4 +1,6 @@
 import { createMessageRouter } from "./messages/message-routes";
+import { createMessagingRouter } from "./messaging/messaging-routes";
+import { createProfileRouter } from "./profile/profile-routes";
 import { createInformationRouter } from "./information/information-routes";
 import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
@@ -9,6 +11,9 @@ import express, {
 } from "express";
 import { config } from "dotenv";
 import { hashPassword, verifyPassword } from "../src/lib/password";
+import { createAuditRouter } from "./audit/audit-routes";
+import { startAuditRetentionSweeper } from "./audit/archiving";
+import { createRolePermissionsRouter } from "./roles/role-permissions-routes";
 import { getDashboardMetrics } from "../src/lib/services/dashboard";
 import { loginSchema, changePasswordSchema } from "../src/lib/validations/auth";
 import { prisma } from "./prisma";
@@ -25,6 +30,7 @@ import { createStudentRouter } from "./students/student-routes";
 import { createCaseRouter } from "./cases/case-routes";
 import { createCustomFieldRouter } from "./custom-fields/custom-field-routes";
 import { createReportRouter } from "./reports/report-routes";
+import { createAnalyticsRouter } from "./reports/analytics-routes";
 import { hasPendingRequiredFields } from "./custom-fields/custom-field-service";
 import {
   LOGIN_LOCKOUT_MINUTES,
@@ -184,7 +190,9 @@ async function requireCustomFields(
   next: NextFunction,
 ) {
   try {
-    if (request.originalUrl.split("?")[0]?.startsWith("/api/custom-fields/me")) {
+    if (
+      request.originalUrl.split("?")[0]?.startsWith("/api/custom-fields")
+    ) {
       next();
       return;
     }
@@ -229,27 +237,6 @@ async function requireCustomFields(
   }
 }
 
-function requirePermission(permission: string) {
-  return (request: Request, response: Response, next: NextFunction) => {
-    const granted = request.authenticatedUser?.roles.some(({ permissions }) =>
-      permissions.includes(permission),
-    );
-    if (!granted) {
-      response.status(403).json({ error: "You are not authorized to access this resource." });
-      return;
-    }
-    next();
-  };
-}
-
-function moduleNotImplemented(moduleName: string) {
-  return (_request: Request, response: Response) => {
-    response.status(501).json({
-      error: `${moduleName} records and workflows are not implemented yet.`,
-    });
-  };
-}
-
 app.disable("x-powered-by");
 app.use(express.json({ limit: "40mb" }));
 
@@ -280,6 +267,15 @@ app.post(
       });
       const user = matches.length === 1 ? matches[0] : null;
       if (!user) {
+        await prisma.auditLog.create({
+          data: {
+            actorId: null,
+            action: "LOGIN_FAILED",
+            entityType: "User",
+            entityId: null,
+            detail: { identity, reason: "UNKNOWN_ACCOUNT" },
+          },
+        });
         response.status(401).json({
           error: "The username or password is incorrect.",
         });
@@ -296,6 +292,15 @@ app.post(
 
       const lockExpired = user.status === "LOCKED" && Boolean(user.lockedUntil);
       if (user.status !== "ACTIVE" && !lockExpired) {
+        await prisma.auditLog.create({
+          data: {
+            actorId: user.id,
+            action: "LOGIN_FAILED",
+            entityType: "User",
+            entityId: user.id,
+            detail: { reason: `ACCOUNT_${user.status}` },
+          },
+        });
         response.status(401).json({
           error: "The username or password is incorrect.",
         });
@@ -370,6 +375,16 @@ app.post(
   requireSession,
   async (request, response, next) => {
     try {
+      if (request.authenticatedUser?.id) {
+        await prisma.auditLog.create({
+          data: {
+            actorId: request.authenticatedUser.id,
+            action: "LOGOUT",
+            entityType: "User",
+            entityId: request.authenticatedUser.id,
+          },
+        });
+      }
       if (request.sessionId) {
         await prisma.userSession.deleteMany({
           where: { id: request.sessionId },
@@ -536,6 +551,16 @@ app.use(
 );
 
 app.use(
+  "/api/audit-logs",
+  createAuditRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
+);
+
+app.use(
+  "/api/roles",
+  createRolePermissionsRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
+);
+
+app.use(
   "/api/users",
   createUserRouter({
     requireSession,
@@ -559,6 +584,14 @@ app.use(
     requireSession,
     requirePasswordChanged,
     requireSameOrigin,
+  }),
+);
+
+app.use(
+  "/api/reports/analytics",
+  createAnalyticsRouter({
+    requireSession,
+    requirePasswordChanged,
   }),
 );
 
@@ -610,6 +643,16 @@ app.use(
 app.use(
   "/api/messages",
   createMessageRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
+);
+
+app.use(
+  "/api/messaging",
+  createMessagingRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
+);
+
+app.use(
+  "/api/profile",
+  createProfileRouter({ requireSession, requirePasswordChanged, requireSameOrigin }),
 );
 
 app.get(
@@ -681,9 +724,11 @@ if (process.env.NODE_ENV !== "test") {
   const outboxTimer = setInterval(() => {
     void processNotificationOutbox();
   }, 60_000);
+  const auditRetentionTimer = startAuditRetentionSweeper();
 
   async function shutdown() {
     clearInterval(outboxTimer);
+    if (auditRetentionTimer) clearInterval(auditRetentionTimer);
     server.close(async () => {
       await prisma.$disconnect();
       process.exit(0);

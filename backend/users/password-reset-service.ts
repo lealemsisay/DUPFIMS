@@ -26,6 +26,12 @@ export async function issuePasswordResetToken(actorId: string, userId: string) {
   if (!user) {
     throw new PasswordResetError("User account not found.", 404);
   }
+  if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
+    throw new PasswordResetError(
+      "Only the President's Office Chairman can decide account requests.",
+      403,
+    );
+  }
 
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + TOKEN_TTL_MINUTES * 60_000);
@@ -58,9 +64,21 @@ export async function redeemPasswordResetToken(token: string, password: string) 
   return prisma.$transaction(async (transaction) => {
     const resetToken = await transaction.passwordResetToken.findUnique({
       where: { tokenHash: hashedToken },
-      select: { id: true, userId: true, expiresAt: true, usedAt: true },
+      select: {
+        id: true,
+        userId: true,
+        expiresAt: true,
+        usedAt: true,
+        user: { select: { status: true } },
+      },
     });
-    if (!resetToken || resetToken.usedAt || resetToken.expiresAt <= new Date()) {
+    if (
+      !resetToken ||
+      resetToken.usedAt ||
+      resetToken.expiresAt <= new Date() ||
+      resetToken.user.status === "PENDING_AUTHORIZATION" ||
+      resetToken.user.status === "REJECTED"
+    ) {
       throw new PasswordResetError(
         "This reset token is invalid, expired, or already used.",
         400,

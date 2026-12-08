@@ -43,13 +43,15 @@ export const evidenceFileSchema = z.object({
 
 export const createCaseSchema = z.object({
   studentId: requiredText(64),
+  campusId: optionalText(64),
   caseType: requiredText(80).default("General"),
   description: requiredText(4000),
   incidentDate: z.coerce.date(),
   location: requiredText(160),
   notes: optionalText(8000).nullable().optional(),
-  reportedBy: requiredText(160),
+  reportedBy: optionalText(160).nullable().optional(),
   reportedByPhone: optionalText(32).nullable().optional(),
+  resolverIds: z.array(requiredText(64)).max(20).default([]),
   evidence: z.array(evidenceFileSchema).max(5).default([]),
 });
 
@@ -67,6 +69,7 @@ export const updateCaseSchema = z
     findings: optionalText(8000).nullable().optional(),
     decision: optionalText(8000).nullable().optional(),
     investigatorIds: z.array(requiredText(64)).max(10).optional(),
+    resolverIds: z.array(requiredText(64)).max(20).optional(),
     evidence: z.array(evidenceFileSchema).max(5).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {

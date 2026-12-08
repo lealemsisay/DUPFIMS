@@ -44,6 +44,9 @@ function targetFor(notification: NotificationItem) {
   if (text.includes("student")) {
     return { href: "/dashboard/students", label: "Open Students" };
   }
+  if (text.includes("awaiting approval")) {
+    return { href: "/dashboard/account-approvals", label: "Open Account Approvals" };
+  }
   if (text.includes("account")) {
     return { href: "/dashboard/account-requests", label: "Open Account Requests" };
   }

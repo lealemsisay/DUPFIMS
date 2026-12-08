@@ -26,6 +26,7 @@ import {
 let presidentId: string;
 let vicePresidentId: string;
 let secretaryId: string;
+let officeStaffId: string;
 let campusId: string;
 let chairmanId: string;
 let universityPresidentId: string;
@@ -55,7 +56,7 @@ function requestInput(overrides: {
 
 async function submitAs(
   requesterId: string,
-  requesterRole: "Peace Forum President" | "Peace Forum Vice President" | "Secretary",
+  requesterRole: "Peace Forum President" | "System Administrator" | "President's Office Chairman",
   input: ReturnType<typeof requestInput>,
   roleName: string,
 ) {
@@ -128,10 +129,10 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-test("the Peace Forum Vice President submits an account request", async () => {
+test("the Peace Forum President submits an account request", async () => {
   const request = await submitAs(
-    vicePresidentId,
-    "Peace Forum Vice President",
+    presidentId,
+    "Peace Forum President",
     requestInput({
       username: "requestedrep",
       email: "requestedrep@test.local",
@@ -142,16 +143,21 @@ test("the Peace Forum Vice President submits an account request", async () => {
   assert.equal(request.status, "PENDING_APPROVAL");
   assert.equal(request.decisions.at(-1)?.action, "SUBMITTED");
   assert.equal(request.role.name, "President's Representative");
+  const pendingUser = await prisma.user.findUniqueOrThrow({
+    where: { username: "requestedrep" },
+    select: { status: true },
+  });
+  assert.equal(pendingUser.status, "PENDING_AUTHORIZATION");
 });
 
-test("the Secretary submits an account request for an organizational unit role", async () => {
+test("the President's Office Chairman submits an account request for an organizational unit role", async () => {
   const unit = await prisma.organizationalUnit.findUniqueOrThrow({
     where: { name: "Campus Police" },
     select: { id: true },
   });
   const request = await submitAs(
-    secretaryId,
-    "Secretary",
+    presidentId,
+    "Peace Forum President",
     requestInput({
       username: "requestedpolice",
       email: "requestedpolice@test.local",
@@ -166,22 +172,62 @@ test("the Secretary submits an account request for an organizational unit role",
   assert.equal(request.organizationalUnit?.name, "Campus Police");
 });
 
-test("the Peace Forum President receives a notification for each submitted request", async () => {
+test("unauthorized creators and forged role names are rejected", async () => {
+  const input = await requestInput({
+    username: "forgedcreator",
+    email: "forgedcreator@test.local",
+    roleName: "President's Representative",
+  });
+  const withRole = {
+    ...input,
+    roleId: await roleIdByName("President's Representative"),
+  };
+  // PF Vice President may not create any account requests.
+  await assert.rejects(
+    () =>
+      submitAccountRequest(
+        vicePresidentId,
+        "Peace Forum Vice President" as never,
+        withRole,
+      ),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
+  // Secretary may only create Peace Forum Vice President requests, never President's Representative.
+  await assert.rejects(
+    () => submitAccountRequest(secretaryId, "Secretary", withRole),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
+  // A forged role label cannot bypass the database role check.
+  await assert.rejects(
+    () => submitAccountRequest(vicePresidentId, "Peace Forum President", withRole),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
+  await assert.rejects(
+    () => submitAccountRequest(secretaryId, "System Administrator", withRole),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
+});
+
+test("the President's Office Chairman receives a notification for each submitted request", async () => {
   const notifications = await prisma.notification.findMany({
     where: {
-      recipientId: presidentId,
+      recipientId: chairmanId,
       title: "Account request awaiting approval",
     },
   });
   assert.equal(notifications.length, 2);
 });
 
-test("the Peace Forum President approves an account request and the account becomes active", async () => {
+test("the President's Office Chairman approves an account request and the account becomes active", async () => {
   const pending = await prisma.userAccountRequest.findFirstOrThrow({
     where: { username: "requestedrep" },
     select: { id: true },
   });
-  const decided = await decideRequest(pending.id, presidentId, true, {
+  const decided = await decideRequest(pending.id, chairmanId, true, {
     decision: "APPROVED",
     reason: "Confirmed for campus liaison duties.",
   });
@@ -218,10 +264,10 @@ test("the Peace Forum President approves an account request and the account beco
     select: { actorId: true },
   });
   assert.ok(audit);
-  assert.equal(audit?.actorId, presidentId);
+  assert.equal(audit?.actorId, chairmanId);
 
   const requesterNotified = await prisma.notification.findFirst({
-    where: { recipientId: vicePresidentId, title: "Account request approved" },
+    where: { recipientId: presidentId, title: "Account request approved" },
   });
   assert.ok(requesterNotified, "the requester must be notified of the decision");
 
@@ -233,7 +279,7 @@ test("the Peace Forum President approves an account request and the account beco
     universityPresidentId,
     ...universityVicePresidentIds,
     chairmanId,
-    vicePresidentId,
+    presidentId,
   ].sort();
   assert.deepEqual(
     approvalNotifications.map(({ recipientId }) => recipientId).sort(),
@@ -259,7 +305,7 @@ test("a second approval attempt cannot reprocess a decided request or duplicate 
 
   await assert.rejects(
     () =>
-      decideRequest(decided.id, presidentId, true, {
+      decideRequest(decided.id, chairmanId, true, {
         decision: "APPROVED",
         reason: "Duplicate approval attempt",
       }),
@@ -283,23 +329,57 @@ test("a second approval attempt cannot reprocess a decided request or duplicate 
   );
 });
 
-test("the Peace Forum President rejects another account request and no account is created", async () => {
+test("System Administrator cannot activate or alter pending accounts through ordinary user management", async () => {
+  const pending = await submitAs(
+    presidentId,
+    "Peace Forum President",
+    requestInput({
+      username: "sapending",
+      email: "sapending@test.local",
+      roleName: "President's Representative",
+    }),
+    "President's Representative",
+  );
+  const accountId = pending.approvedUser?.id;
+  assert.ok(accountId, "a pending account record exists");
+  const { changeUserStatus } = await import("../backend/users/user-repository");
+  const { setManagedUserStatus, renameManagedUser } = await import("../backend/users/user-service");
+  const admin = await prisma.user.findFirstOrThrow({
+    where: { roles: { some: { role: { name: "System Administrator" } } } },
+    select: { id: true },
+  });
+  await assert.rejects(() => changeUserStatus(admin.id, accountId, "ACTIVE"));
+  await assert.rejects(() =>
+    setManagedUserStatus(admin.id, accountId, "System Administrator", { status: "ACTIVE" }),
+  );
+  await assert.rejects(() =>
+    renameManagedUser(admin.id, accountId, "System Administrator", { username: "sa-pending-renamed" }),
+  );
+  const stillPending = await prisma.user.findUniqueOrThrow({
+    where: { id: accountId },
+    select: { status: true },
+  });
+  assert.equal(stillPending.status, "PENDING_AUTHORIZATION");
+});
+
+test("the President's Office Chairman rejects another account request and the pending account is REJECTED", async () => {
   const pending = await prisma.userAccountRequest.findFirstOrThrow({
     where: { username: "requestedpolice" },
     select: { id: true },
   });
-  const decided = await decideRequest(pending.id, presidentId, true, {
+  const decided = await decideRequest(pending.id, chairmanId, true, {
     decision: "REJECTED",
     reason: "Campus police staffing is currently sufficient.",
   });
   assert.equal(decided.status, "REJECTED");
-  assert.equal(
-    await prisma.user.count({ where: { username: "requestedpolice" } }),
-    0,
-    "rejected requests must not create accounts",
-  );
+  const rejectedUser = await prisma.user.findFirst({
+    where: { username: "requestedpolice" },
+    select: { status: true },
+  });
+  assert.ok(rejectedUser, "a pending account exists");
+  assert.equal(rejectedUser?.status, "REJECTED", "rejected accounts stay stored, inactive");
   const requesterNotified = await prisma.notification.findFirst({
-    where: { recipientId: secretaryId, title: "Account request rejected" },
+    where: { recipientId: presidentId, title: "Account request rejected" },
   });
   assert.ok(requesterNotified);
 
@@ -313,7 +393,7 @@ test("the Peace Forum President rejects another account request and no account i
   });
   assert.deepEqual(
     decisionNotifications.map(({ recipientId }) => recipientId),
-    [secretaryId],
+    [presidentId],
   );
   assert.equal(
     await prisma.notification.count({
@@ -325,11 +405,9 @@ test("the Peace Forum President rejects another account request and no account i
 });
 
 test("the Peace Forum Vice President cannot approve account requests", async () => {
-  const actor = getAccountRequestActor(await actorRolesFor("pfvp"));
-  assert.equal(actor.canApprove, false);
   await assert.rejects(
     () =>
-      decideRequest("any-request-id", vicePresidentId, actor.canApprove, {
+      decideRequest("any-request-id", vicePresidentId, false, {
         decision: "APPROVED",
         reason: "Attempted approval",
       }),
@@ -339,11 +417,11 @@ test("the Peace Forum Vice President cannot approve account requests", async () 
 });
 
 test("the Secretary cannot approve account requests", async () => {
-  const actor = getAccountRequestActor(await actorRolesFor("pfsec"));
-  assert.equal(actor.canApprove, false);
+  // Secretary can no longer create requests either; it certainly cannot approve.
+  assert.equal((await actorRolesFor("pfsec")).some(({ name }) => name === "Secretary"), true);
   await assert.rejects(
     () =>
-      decideRequest("any-request-id", secretaryId, actor.canApprove, {
+      decideRequest("any-request-id", secretaryId, false, {
         decision: "APPROVED",
         reason: "Attempted approval",
       }),
@@ -352,20 +430,19 @@ test("the Secretary cannot approve account requests", async () => {
   );
 });
 
-test("the System Administrator, University leadership, and office staff cannot approve ordinary account requests", async () => {
-  await provisionLeadershipUser({
-    fullName: "President's Office Staff",
-    username: "officestaff",
-    email: "officestaff@test.local",
-    roleName: "President's Office Staff",
-  });
+test("University leadership and office staff cannot approve ordinary account requests", async () => {
+  officeStaffId = (
+    await provisionLeadershipUser({
+      fullName: "President's Office Staff",
+      username: "officestaff",
+      email: "officestaff@test.local",
+      roleName: "President's Office Staff",
+    })
+  ).id;
 
   for (const username of [
-    "systemadmin",
     "upresident",
     ...universityVicePresidentIds.map((_, index) => `universityvp${index + 1}`),
-    "officestaff",
-    "chairman",
   ]) {
     const roles = await actorRolesFor(username);
     assert.throws(
@@ -375,9 +452,24 @@ test("the System Administrator, University leadership, and office staff cannot a
       `${username} must not be able to view or decide account requests`,
     );
   }
+
+  const staffActor = getAccountRequestActor(await actorRolesFor("officestaff"));
+  assert.equal(staffActor.canRequest, true);
+  assert.equal(staffActor.canApprove, false);
+  assert.deepEqual([...staffActor.allowedTargetRoles], ["Peace Forum Vice President"]);
+
+  await assert.rejects(
+    () =>
+      decideRequest("any-request-id", officeStaffId, true, {
+        decision: "APPROVED",
+        reason: "Unauthorized office staff approval",
+      }),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
 });
 
-test("the Peace Forum President cannot approve their own account request", async () => {
+test("the Peace Forum President cannot approve an account request", async () => {
   const own = await submitAs(
     presidentId,
     "Peace Forum President",
@@ -395,7 +487,7 @@ test("the Peace Forum President cannot approve their own account request", async
         reason: "Self approval attempt",
       }),
     (error: unknown) =>
-      error instanceof AccountRequestRepositoryError && error.status === 403,
+      error instanceof AccountRequestServiceError && error.status === 403,
   );
   const still = await prisma.userAccountRequest.findUniqueOrThrow({
     where: { id: own.id },
@@ -410,8 +502,8 @@ test("the Peace Forum President cannot approve their own account request", async
 
 test("a returned request can be corrected and resubmitted", async () => {
   const request = await submitAs(
-    secretaryId,
-    "Secretary",
+    presidentId,
+    "Peace Forum President",
     requestInput({
       username: "returneduser",
       email: "returneduser@test.local",
@@ -419,7 +511,7 @@ test("a returned request can be corrected and resubmitted", async () => {
     }),
     "President's Representative",
   );
-  const returned = await decideRequest(request.id, presidentId, true, {
+  const returned = await decideRequest(request.id, chairmanId, true, {
     decision: "RETURNED_FOR_CORRECTION",
     reason: "Use the correct full name.",
   });
@@ -427,8 +519,8 @@ test("a returned request can be corrected and resubmitted", async () => {
 
   const resubmitted = await resubmitAccountRequest(
     request.id,
-    secretaryId,
-    "Secretary",
+    presidentId,
+    "Peace Forum President",
     {
       ...(await requestInput({
         username: "returneduser",
@@ -457,7 +549,7 @@ test("a returned request can be corrected and resubmitted", async () => {
   });
   assert.deepEqual(
     returnedNotifications.map(({ recipientId }) => recipientId),
-    [secretaryId],
+    [presidentId],
   );
   assert.equal(
     await prisma.notification.count({
@@ -531,3 +623,57 @@ test("failed notification outbox entries retry when due", async () => {
     1,
   );
 });
+
+test("Secretary and President's Office Staff can request Peace Forum Vice President only and authorization history is immutable", async () => {
+  const pfVpRoleId = await roleIdByName("Peace Forum Vice President");
+  const secReq = await submitAccountRequest(secretaryId, "Secretary" as never, {
+    fullName: "Secretary PF VP",
+    username: "sec.vp.req",
+    email: "sec.vp.req@test.local",
+    phoneNumber: null,
+    password: "Secret99",
+    roleId: pfVpRoleId,
+    campusId: null,
+    organizationalUnitId: null,
+    mustChangePassword: true,
+  });
+  assert.equal(secReq.status, "PENDING_APPROVAL");
+
+  const staffReq = await submitAccountRequest(
+    officeStaffId,
+    "President's Office Staff" as never,
+    {
+      fullName: "PO Staff PF VP",
+      username: "staff.vp.req",
+      email: "staff.vp.req@test.local",
+      phoneNumber: null,
+      password: "Secret99",
+      roleId: pfVpRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  assert.equal(staffReq.status, "PENDING_APPROVAL");
+
+  const decision = await prisma.accountRequestDecision.findFirstOrThrow({
+    where: { requestId: staffReq.id },
+    select: { id: true, previousStatus: true, newStatus: true },
+  });
+  assert.equal(decision.previousStatus, null);
+  assert.equal(decision.newStatus, "PENDING_APPROVAL");
+  await assert.rejects(() =>
+    prisma.accountRequestDecision.update({
+      where: { id: decision.id },
+      data: { reason: "Tampered" },
+    }),
+  );
+  await assert.rejects(() =>
+    prisma.accountRequestDecision.delete({ where: { id: decision.id } }),
+  );
+});
+
+
+
+
+

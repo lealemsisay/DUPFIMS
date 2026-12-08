@@ -29,7 +29,8 @@ const origin = "http://localhost:3000";
 let server: Server | undefined;
 let baseUrl: string;
 let presidentId: string;
-let requesterId: string;
+let chairmanId: string;
+
 
 function post(path: string, body: unknown, cookies?: string) {
   return fetch(`${baseUrl}${path}`, {
@@ -58,9 +59,9 @@ function sessionCookieFrom(response: Response) {
 
 async function submitRequest(
   username: string,
-  requesterRole: "Peace Forum Vice President",
+  requesterRole: "Peace Forum President",
 ) {
-  return submitAccountRequest(requesterId, requesterRole, {
+  return submitAccountRequest(presidentId, requesterRole, {
     fullName: `Requested ${username}`,
     username,
     email: `${username}@test.local`,
@@ -83,26 +84,25 @@ before(async () => {
       roleName: "Peace Forum President",
     })
   ).id;
-  requesterId = (
-    await createFixtureUser({
-      fullName: "Peace Forum Vice President",
-      username: "pfvp",
-      roleName: "Peace Forum Vice President",
-      password: "Temp1234",
+  chairmanId = (
+    await provisionLeadershipUser({
+      fullName: "President's Office Chairman",
+      username: "chairman",
+      email: "chairman@test.local",
+      roleName: "President's Office Chairman",
     })
   ).id;
-
-  const approved = await submitRequest("approvedlogin", "Peace Forum Vice President");
-  await decideRequest(approved.id, presidentId, true, {
+  const approved = await submitRequest("approvedlogin", "Peace Forum President");
+  await decideRequest(approved.id, chairmanId, true, {
     decision: "APPROVED",
     reason: "Approved for login verification.",
   });
-  const rejected = await submitRequest("rejectedlogin", "Peace Forum Vice President");
-  await decideRequest(rejected.id, presidentId, true, {
+  const rejected = await submitRequest("rejectedlogin", "Peace Forum President");
+  await decideRequest(rejected.id, chairmanId, true, {
     decision: "REJECTED",
     reason: "Not needed.",
   });
-  await submitRequest("pendinglogin", "Peace Forum Vice President");
+  await submitRequest("pendinglogin", "Peace Forum President");
 
   await prisma.user.create({
     data: {
@@ -461,3 +461,6 @@ test("an admin-issued reset token changes the password once and revokes sessions
   });
   assert.equal(reused.status, 400);
 });
+
+
+

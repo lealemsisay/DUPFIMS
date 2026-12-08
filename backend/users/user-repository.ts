@@ -6,6 +6,13 @@ import {
   type UserDirectoryRole,
 } from "./assignable-roles";
 
+export class AccountAuthorizationError extends Error {
+  constructor(message: string, readonly status = 403) {
+    super(message);
+    this.name = "AccountAuthorizationError";
+  }
+}
+
 export class ExclusiveRoleAlreadyAssignedError extends Error {
   constructor(roleName: string) {
     super(`The ${roleName} role is already assigned to an account.`);
@@ -64,6 +71,7 @@ export async function listUsers(
   pageSize: number,
 ) {
   const where: Prisma.UserWhereInput = {
+    status: { notIn: ["PENDING_AUTHORIZATION", "REJECTED"] },
     roles: {
       some: {
         role: { name: { in: [...visibleRoleNamesFor(actorRole)] } },
@@ -172,6 +180,18 @@ export async function updateUserRecord(
   },
 ) {
   return prisma.$transaction(async (transaction) => {
+    const current = await transaction.user.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    if (
+      current?.status === "PENDING_AUTHORIZATION" ||
+      current?.status === "REJECTED"
+    ) {
+      throw new AccountAuthorizationError(
+        "Only the President's Office Chairman can decide account requests.",
+      );
+    }
     await transaction.user.update({
       where: { id: userId },
       data: {
@@ -227,6 +247,18 @@ export async function renameUserRecord(
 ) {
   const normalizedUsername = username.toLocaleLowerCase("en-US");
   return prisma.$transaction(async (transaction) => {
+    const current = await transaction.user.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    if (
+      current?.status === "PENDING_AUTHORIZATION" ||
+      current?.status === "REJECTED"
+    ) {
+      throw new AccountAuthorizationError(
+        "Only the President's Office Chairman can decide account requests.",
+      );
+    }
     const conflictingUser = await transaction.user.findFirst({
       where: {
         username: { equals: normalizedUsername, mode: "insensitive" },
@@ -278,8 +310,26 @@ export async function changeUserRole(
   roleId: string,
   roleName: string,
   organizationalUnitId: string | null,
+  reason?: string,
 ) {
   return prisma.$transaction(async (transaction) => {
+    const current = await transaction.user.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    if (
+      current?.status === "PENDING_AUTHORIZATION" ||
+      current?.status === "REJECTED"
+    ) {
+      throw new AccountAuthorizationError(
+        "Only the President's Office Chairman can decide account requests.",
+      );
+    }
+    const previousRoles = await transaction.userRole.findMany({
+      where: { userId },
+      select: { role: { select: { name: true } } },
+    });
+    const previousRoleNames = previousRoles.map(({ role }) => role.name);
     if ((exclusiveRoleNames as readonly string[]).includes(roleName)) {
       const existingRoleAssignment = await transaction.userRole.count({
         where: { roleId, userId: { not: userId } },
@@ -310,7 +360,14 @@ export async function changeUserRole(
         action: "USER_ROLE_CHANGED",
         entityType: "User",
         entityId: userId,
-        detail: { role: roleName },
+        detail: {
+          // Keep `role` for backward compatibility; add explicit previous/new.
+          role: roleName,
+          newRole: roleName,
+          previousRoles: previousRoleNames,
+          previousRole: previousRoleNames[0] ?? null,
+          reason: reason ?? null,
+        },
       },
     });
     return transaction.user.findUniqueOrThrow({
@@ -326,6 +383,19 @@ export async function changeUserStatus(
   status: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "ARCHIVED",
 ) {
   return prisma.$transaction(async (transaction) => {
+    // Phase 1A: no ordinary user-management path may activate, reopen or alter
+    // accounts awaiting Chairman authorization (or rejected accounts). Only
+    // `decideAccountRequest`, called after Chairman-only verification, may set
+    // PENDING_AUTHORIZATION → ACTIVE. Blocks System Administrator bypass too.
+    const current = await transaction.user.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    if (current?.status === "PENDING_AUTHORIZATION" || current?.status === "REJECTED") {
+      throw new AccountAuthorizationError(
+        "Only the President's Office Chairman can decide account requests.",
+      );
+    }
     const updated = await transaction.user.update({
       where: { id: userId },
       data: { status },
@@ -419,6 +489,15 @@ export async function recordSuccessfulLogin(userId: string, status: string) {
         },
       });
     }
+    await transaction.auditLog.create({
+      data: {
+        actorId: userId,
+        action: "LOGIN",
+        entityType: "User",
+        entityId: userId,
+        detail: { previousStatus: status, newStatus: updated.status },
+      },
+    });
     return updated;
   });
 }
@@ -429,6 +508,18 @@ export async function resetUserPassword(
   passwordHash: string,
 ) {
   return prisma.$transaction(async (transaction) => {
+    const current = await transaction.user.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    if (
+      current?.status === "PENDING_AUTHORIZATION" ||
+      current?.status === "REJECTED"
+    ) {
+      throw new AccountAuthorizationError(
+        "Only the President's Office Chairman can decide account requests.",
+      );
+    }
     const updated = await transaction.user.update({
       where: { id: userId },
       data: { passwordHash, mustChangePassword: true },

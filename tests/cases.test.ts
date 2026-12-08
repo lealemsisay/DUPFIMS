@@ -116,7 +116,7 @@ before(async () => {
 
   const president = await createFixtureUser({ fullName: "Student President", username: "student.president", roleName: "Peace Forum President", password: "Temp1234" });
   const campusOfficer = await createFixtureUser({ fullName: "Student Secretary", username: "student.secretary", roleName: "Secretary", password: "Temp1234" });
-  const member = await createFixtureUser({ fullName: "Student Member", username: "student.member", roleName: "Peace Values Education", password: "Temp1234" });
+  const member = await createFixtureUser({ fullName: "Student Member", username: "student.member", roleName: "President's Office Staff", password: "Temp1234" });
   const admin = await createFixtureUser({ fullName: "System Admin", username: "sys.admin", roleName: "System Administrator", password: "Temp1234" });
   // Custom non-global, non-exclusive investigator role with case read access.
   await prisma.role.create({
@@ -713,3 +713,4 @@ test("case history is preserved (append-only); nothing is overwritten", async ()
   const values = findings.map((f) => (f.detail as any)?.findings);
   assert.deepEqual(values, ["v1", "v2", "v3"]);
 });
+

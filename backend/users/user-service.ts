@@ -1,4 +1,5 @@
 import { hashPassword } from "../../src/lib/password";
+import { prisma } from "../prisma";
 import {
   changeUserRole,
   changeUserStatus,
@@ -28,8 +29,10 @@ import type {
 } from "./user-validation";
 import type { z } from "zod";
 import {
+  allowedTargetRoleNamesForActor,
+  creatorTargetRoleNames,
   managedRoleNamesFor,
-  systemAdministratorProvisionableRoleNames,
+  type AccountCreatorRole,
   type UserDirectoryRole,
   type UserManagerRole,
   organizationalUnitRoleNames,
@@ -120,6 +123,12 @@ async function getMutableUser(
 ) {
   const user = await getUser(userId);
   if (!user) throw new UserManagementError("User account not found.", 404);
+  if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
+    throw new UserManagementError(
+      "Only the President's Office Chairman can decide account requests.",
+      403,
+    );
+  }
   const managedRoleNames = new Set<string>(managedRoleNamesFor(actorRole));
   if (
     user.id === actorId ||
@@ -146,27 +155,60 @@ async function getVisibleManagedUser(
   const visibleRoleNames = new Set<string>(
     visibleRoleNamesFor(actorRole),
   );
-  if (
-    !user ||
-    !user.roles.some(({ role }) => visibleRoleNames.has(role.name))
-  ) {
+  if (!user) throw new UserManagementError("User account not found.", 404);
+  if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
+    throw new UserManagementError(
+      "Only the President's Office Chairman can decide account requests.",
+      403,
+    );
+  }
+  if (!user.roles.some(({ role }) => visibleRoleNames.has(role.name))) {
     throw new UserManagementError("User account not found.", 404);
   }
   return user;
 }
 
-export async function getManagementOptions(actorRole: UserManagerRole) {
+export async function getManagementOptions(
+  actorRole: UserManagerRole,
+  actorId?: string,
+) {
   const [roles, campuses, organizationalUnits] = await getUserOptions();
   const managedRoleNames = new Set<string>(managedRoleNamesFor(actorRole));
-  const provisionableRoleNames = new Set<string>(
-    systemAdministratorProvisionableRoleNames,
-  );
+  let allowedTargetRoles: Set<string>;
+  if (actorId) {
+    const actor = await prisma.user.findUnique({
+      where: { id: actorId },
+      select: {
+        status: true,
+        roles: {
+          select: {
+            role: {
+              select: {
+                name: true,
+                permissions: { select: { permission: { select: { key: true } } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    allowedTargetRoles = allowedTargetRoleNamesForActor(
+      actor?.status === "ACTIVE"
+        ? actor.roles.map(({ role }) => ({
+            name: role.name,
+            permissions: role.permissions.map(({ permission }) => permission.key),
+          }))
+        : [],
+    );
+  } else {
+    allowedTargetRoles = new Set<string>(
+      creatorTargetRoleNames[actorRole as AccountCreatorRole] ?? [],
+    );
+  }
   const options = {
     roles: roles.map((role) => ({
       ...role,
-      createAllowed:
-        actorRole === "System Administrator" &&
-        provisionableRoleNames.has(role.name),
+      createAllowed: allowedTargetRoles.has(role.name),
       changeAllowed:
         managedRoleNames.has(role.name) &&
         role.name !== "Peace Forum President",
@@ -174,7 +216,7 @@ export async function getManagementOptions(actorRole: UserManagerRole) {
     campuses,
     organizationalUnits,
   };
-  if (actorRole === "System Administrator") {
+  if (actorRole === "System Administrator" || allowedTargetRoles.has("University Vice President")) {
     return { ...options, positions: await listPositions() };
   }
   return options;
@@ -262,6 +304,8 @@ export async function requireUserDirectoryRole(
         "Peace Forum President",
         "Peace Forum Vice President",
         "Secretary",
+        "President's Office Chairman",
+        "University Vice President",
       ].includes(name) && permissions.includes("users:read"),
   );
   if (!role) {
@@ -344,7 +388,72 @@ export async function renameManagedUser(
   }
   const user = await getUser(userId);
   if (!user) throw new UserManagementError("User account not found.", 404);
+  if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
+    throw new UserManagementError(
+      "Only the President's Office Chairman can decide account requests.",
+      403,
+    );
+  }
   return renameUserRecord(actorId, userId, input.username);
+}
+
+// Requirement 1: role changes are authorized at the route (University President
+// or President's Office Chairman only). This applies the change without the
+// ordinary user-management role restrictions, but still preserves exclusive
+// roles, organizational-unit matching, protected accounts, and immutable audit.
+export async function changeUserRoleAuthorized(
+  actorId: string,
+  userId: string,
+  input: z.infer<typeof roleAssignmentSchema>,
+) {
+  const user = await getUser(userId);
+  if (!user) throw new UserManagementError("User account not found.", 404);
+  if (user.id === actorId) {
+    throw new UserManagementError("You cannot change your own role.", 403);
+  }
+  if (user.isProtectedAccount) {
+    throw new UserManagementError(
+      "This account cannot be modified through user management.",
+      403,
+    );
+  }
+  if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
+    throw new UserManagementError(
+      "Only the President's Office Chairman can decide account requests.",
+      403,
+    );
+  }
+  if (user.roles.some(({ role }) => role.name === "System Administrator")) {
+    throw new UserManagementError(
+      "A System Administrator account role cannot be changed here.",
+      403,
+    );
+  }
+  if (user.roles.some(({ role }) => role.name === "Peace Forum President")) {
+    throw new UserManagementError(
+      "The Peace Forum President role cannot be changed through account administration.",
+      403,
+    );
+  }
+  const role = await getAssignableRole(input.roleId);
+  if (
+    !role ||
+    role.name === "Peace Forum President" ||
+    role.name === "System Administrator"
+  ) {
+    throw new UserManagementError("The selected role cannot be assigned.", 400);
+  }
+  const organizationalUnit = organizationalUnitRoles.has(role.name)
+    ? await getOrganizationalUnitByName(role.name)
+    : null;
+  return changeUserRole(
+    actorId,
+    userId,
+    role.id,
+    role.name,
+    organizationalUnit?.id ?? null,
+    input.reason,
+  );
 }
 
 export async function reassignManagedUser(
@@ -384,6 +493,7 @@ export async function reassignManagedUser(
     role.id,
     role.name,
     organizationalUnit?.id ?? null,
+    input.reason,
   );
 }
 
@@ -428,6 +538,8 @@ async function getRepresentativeAccount(
   const user = await getUser(userId);
   if (
     !user ||
+    user.status === "PENDING_AUTHORIZATION" ||
+    user.status === "REJECTED" ||
     !user.roles.some(
       ({ role }) => role.name === "President's Representative",
     )

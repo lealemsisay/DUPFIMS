@@ -57,9 +57,21 @@ async function reviewerIds(tx: Prisma.TransactionClient, excludeUserId: string) 
   return reviewers.map((reviewer) => reviewer.id);
 }
 
+// Anyone who may view the module (read, submit, or review) can load its
+// options. Submit-only roles still see their own submissions, never others'.
+function requireInformationAccess(actor: InformationActor) {
+  if (
+    !actor.permissions.has("information:read") &&
+    !actor.permissions.has("information:submit") &&
+    !actor.permissions.has("information:review")
+  ) {
+    requireInformationPermission(actor, "information:read");
+  }
+}
+
 export async function getOptions(actorId: string) {
   const actor = await getInformationActor(actorId);
-  requireInformationPermission(actor, "information:read");
+  requireInformationAccess(actor);
   const allCampuses = actor.campusIds === null || actor.permissions.has("information:review");
   const campuses = await prisma.campus.findMany({
     where: allCampuses
@@ -79,7 +91,7 @@ export async function getOptions(actorId: string) {
 
 export async function listSubmissions(actorId: string, query: InformationQuery) {
   const actor = await getInformationActor(actorId);
-  requireInformationPermission(actor, "information:read");
+  requireInformationAccess(actor);
   const base = visibilityFilter(actor);
 
   const where: Prisma.InformationSubmissionWhereInput = {
@@ -129,7 +141,7 @@ export async function listSubmissions(actorId: string, query: InformationQuery) 
 
 export async function getSubmission(actorId: string, id: string) {
   const actor = await getInformationActor(actorId);
-  requireInformationPermission(actor, "information:read");
+  requireInformationAccess(actor);
   const submission = await findVisible(actor, id);
   const history = await prisma.informationHistory.findMany({
     where: { submissionId: id },

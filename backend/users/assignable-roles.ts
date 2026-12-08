@@ -72,6 +72,38 @@ export const peaceForumAccountRoleNames = [
   ...organizationalUnitRoleNames,
 ] as const;
 
+export const peaceForumExecutiveRequestRoleNames = [
+  "Peace Forum Vice President",
+  "Secretary",
+  "President's Representative",
+  ...organizationalUnitRoleNames,
+] as const;
+
+export const creatorTargetRoleNames = {
+  "System Administrator": systemAdministratorProvisionableRoleNames,
+  "Peace Forum President": peaceForumExecutiveRequestRoleNames,
+  Secretary: ["Peace Forum Vice President"] as const,
+  "President's Office Staff": ["Peace Forum Vice President"] as const,
+  "President's Office Chairman": peaceForumExecutiveRequestRoleNames,
+} as const;
+
+export type AccountCreatorRole = keyof typeof creatorTargetRoleNames;
+
+export function allowedTargetRoleNamesForActor(
+  roles: Array<{ name: string; permissions: string[] }>,
+) {
+  const allowed = new Set<string>();
+  for (const { name, permissions } of roles) {
+    if (!permissions.includes("users:request")) continue;
+    const targets = creatorTargetRoleNames[name as AccountCreatorRole];
+    if (!targets) continue;
+    for (const target of targets) {
+      allowed.add(target);
+    }
+  }
+  return allowed;
+}
+
 export const allAccountRoleNames = [
   ...peaceForumAccountRoleNames,
   "University President",
@@ -85,7 +117,9 @@ export type UserManagerRole = "System Administrator" | "Peace Forum President";
 export type UserDirectoryRole =
   | UserManagerRole
   | "Peace Forum Vice President"
-  | "Secretary";
+  | "Secretary"
+  | "President's Office Chairman"
+  | "University Vice President";
 
 export function managedRoleNamesFor(actorRole: UserManagerRole) {
   return actorRole === "System Administrator"
@@ -94,6 +128,11 @@ export function managedRoleNamesFor(actorRole: UserManagerRole) {
 }
 
 export function visibleRoleNamesFor(actorRole: UserDirectoryRole) {
-  if (actorRole === "System Administrator") return allAccountRoleNames;
+  if (
+    actorRole === "System Administrator" ||
+    actorRole === "President's Office Chairman"
+  ) {
+    return allAccountRoleNames;
+  }
   return peaceForumAccountRoleNames;
 }

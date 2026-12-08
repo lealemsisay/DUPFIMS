@@ -32,6 +32,7 @@ export const accountRequestInputSchema = z.object({
   roleId: z.string().min(1).max(64),
   campusId: z.string().min(1).max(64).nullable(),
   organizationalUnitId: z.string().min(1).max(64).nullable(),
+  positionId: z.string().min(1).max(64).nullable().optional().default(null),
   mustChangePassword: z.literal(true),
 });
 

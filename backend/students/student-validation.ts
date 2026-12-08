@@ -82,16 +82,45 @@ export const studentQuerySchema = z.object({
 export const customFieldSchema = z.object({
   name: requiredText(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, "Use letters, numbers, and underscores."),
   label: requiredText(120),
-  type: z.enum(["TEXT", "NUMBER", "DATE", "SELECT"]),
+  description: optionalText(500),
+  type: z.enum([
+    "TEXT",
+    "LONG_TEXT",
+    "NUMBER",
+    "DATE",
+    "SELECT",
+    "RADIO",
+    "CHECKBOXES",
+    "FILE_UPLOAD",
+  ]),
   options: z.array(requiredText(120)).max(50).default([]),
   required: z.boolean().default(true),
   isActive: z.boolean().default(true),
+  orderNumber: z.coerce.number().int().min(0).max(10000).default(0),
 });
 
 export const customFieldUpdateSchema = customFieldSchema.partial();
 
+export const customFieldFileSchema = z.object({
+  fileName: requiredText(255),
+  mimeType: z.enum([
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ]),
+  contentBase64: z.string().min(1).max(7_000_000),
+});
+
 export const customFieldAnswersSchema = z.object({
-  answers: z.record(z.string(), z.string().max(1000)),
+  answers: z.record(z.string(), z.string().max(5000)).default({}),
+  files: z.record(z.string(), customFieldFileSchema).optional(),
 });
 
 export type CreateStudentInput = z.infer<typeof createStudentSchema>;

@@ -148,6 +148,14 @@ export function createStudentRouter({
       const rows = await exportStudents(request.authenticatedUser!.id, query);
       const format = query.format ?? "csv";
       const stamp = new Date().toISOString().slice(0, 10);
+      await prisma.auditLog.create({
+        data: {
+          actorId: request.authenticatedUser!.id,
+          action: "STUDENTS_EXPORTED",
+          entityType: "Student",
+          detail: { format, rowCount: rows.length },
+        },
+      });
       if (format === "xlsx") {
         response.json({
           format,

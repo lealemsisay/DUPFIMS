@@ -1,7 +1,7 @@
-# DUPFIMS Implementation Status - Phases 1-7
+# DUPFIMS Implementation Status - Phases 1-8
 
 ## Overview
-This document tracks the implementation status of all features across Phases 1-7 for the Dilla University Peace Forum Information Management System (DUPFIMS).
+This document tracks the implementation status of all features across Phases 1-8 for the Dilla University Peace Forum Information Management System (DUPFIMS). Phase 8 is the messaging, reports/analytics, profile, case-resolver, configurable-field, and page-layout improvement set.
 
 ## Legend
 - **NOT_STARTED**: Feature not yet begun
@@ -54,6 +54,44 @@ This document tracks the implementation status of all features across Phases 1-7
 - [ ] Role enforcement tests - PARTIAL
 
 ### Status: IMPLEMENTED
+
+---
+
+## PHASE 2 — AUDIT LOGS + PROFILE + CASE REGISTRATION + LEADERSHIP ACCESS (COMPLETE)
+
+**Implemented:**
+- `/dashboard/audit-logs`, `AuditLogsWorkspace`, `backend/audit/audit-routes`, immutable `AuditLog`, filters (search/action/entity/actor/target/from/to/category), no page pagination, `retentionMonths=12`, no automatic deletion, `AUDIT_LOGS_ACCESSED` + sensitive-access recording.
+- `LOGIN`, `LOGOUT`, `LOGIN_FAILED`, `ACCOUNT_LOCKED`, `USER_LOGGED_OUT_ALL_DEVICES`, failed unknown + inactive + bad-password login attempts.
+- Visibility filtering in backend for SA / University President / University VP / Chairman / PF President / own history; SA-private filtering; no PF-President authorizer confusion. **Not exposed through reports/cards/exports.**
+- `audit:read`; `users:read` + `audit:read` for President's Office Chairman + University VP + University President; Chairman + University President etc nav.
+- `getManagementOptions`; account creation/authorization permission reconciliation.
+- **Req 4:** approved PF executive + President’s Representative + authorized reps `case:manage` + `case:read`; backend `case:manage` + campus + `ACTIVE`; Case Resolver + multi-resolver preserved. Conflicting test renamed; added permission tests; `case-resolvers` updated. Investigator search now uses `GET /api/cases/investigator-lookup` (`case:manage` + resolver eligibility) instead of the account-management API.
+- **Req 6:** `GET /api/profile`, `GET /api/profile/:userId`, `GET /api/profile/directory`, `GET /api/profile/photo/:userId`, own PATCH + photo; backend `canViewProfile`; private contact gated by explicit `profile:contact:read` (granted to University President + Chairman only; self always sees own contact); University President / Chairman / PF President / own matrix; Chairman excludes SA; never infer contact access from image; profile icon. `tests/profile-visibility`.
+- **Req 7:** `/dashboard/audit-logs`, existing `/dashboard`, `/dashboard/students`, `/dashboard/cases`, `/dashboard/information`, `/dashboard/notifications`, `/dashboard/messages`, `/dashboard/reports`, `/dashboard/users`, `/dashboard/account-requests`, `/dashboard/settings`, `/dashboard/profile`. `/dashboard/[module]` maps `cases`; `/dashboard/cases` maps `/dashboard/[module] cases`; all page guards + nav derive from `src/lib/module-access.ts`. Page permission + backend filtering + per-role checks.
+- **Reports:** campus scoping enforced in `report-service.ts` (list/detail/status), hiding out-of-scope reports and rejecting cross-campus access; `REPORTS_ACCESSED`, `REPORT_VIEWED`, `REPORT_STATUS_CHANGED`, `REPORT_ASSIGNED` audits.
+- **Exports:** `STUDENTS_EXPORTED`, `USERS_EXPORTED`, `REPORTS_EXPORTED` (analytics) audit events with format/row counts.
+- **Information Flow:** list/options/detail accept `information:read` or `information:submit`; submit-only accounts see and track only their own submissions; review remains `information:review`.
+- **Audit privacy:** System-Administrator `AUDIT*` actions are SA-private (Chairman cannot see them).
+- **Secure archiving:** `backend/audit/archiving.ts` writes **AES-256-GCM** encrypted, SHA-256 checksummed archives (`AUDIT_ARCHIVE_KEY`, `AUDIT_ARCHIVE_DIR`), daily sweeper, `POST /api/audit-logs/archive`, `GET /api/audit-logs/retention`; archiving never deletes immutable logs (`tests/audit-archiving`).
+- **Role permissions:** `GET/PATCH /api/roles/:roleId/permissions` supports explicit add/remove with required reason and immutable before/after audit (`ROLE_PERMISSIONS_CHANGED`), restricted to Chairman/System Administrator (`tests/role-permissions`).
+
+**Tests:**
+- `tests/phase2-role-matrix.test.ts` — 16 table-driven tests: seed graph vs. independent oracle, per-role protected APIs, campus-scoped records and cross-campus denial, case registration for every approved PF executive, information submit/read/review, messaging + recipient isolation + approvals, report/analytics scoping and audits, profile/contact/photo matrix, audit visibility incl. SA-private, retention/archive authorization, export permissions + audit trail, permission-change history, forged-action denial, and pending/suspended/rejected/locked login denial.
+- `tests/phase2-page-matrix.test.ts` — 3 tests covering every dashboard route for every role through `src/lib/module-access.ts`, unknown routes, and leadership route visibility.
+- `tests/helpers/role-permissions.ts` — independent expected-permission oracle cross-checked against `prisma/seed.ts`.
+- `tests/audit-archiving.test.ts`, `tests/role-permissions.test.ts`, `tests/profile-visibility.test.ts`, `tests/case-resolvers.test.ts`, `tests/reports-profile.test.ts`.
+- `npx prisma generate`; `npm test` **140/140**; `npx tsc --noEmit`; `npm run lint` **0 errors / 0 warnings**; `npm run build`; `prisma migrate status` **up to date**.
+
+**Real database verification (2026-12-08, read-only inspection + additive `db:seed`):**
+- `dilla_peace_forum`: 15 roles, **0** role/permission mismatches against the oracle.
+- `profile:contact:read` granted to exactly `University President` and `President's Office Chairman`.
+- `case:manage`: Campus Police, Command Post, Media and Communication, Peace Forum President, Peace Forum Vice President, Peace Values Education, President's Representative, Rapid Response and Early Warning, Secretary, Women Affairs.
+- `office2` = ACTIVE `President's Office Chairman`; `office1` = ARCHIVED with no roles.
+- Counts preserved: 20 users, 92 audit logs, 13 account-request decisions; no user/record/history deleted.
+- `npm run db:seed` reapplied the role/permission definitions (additive in effect; no `ROLE_PERMISSIONS_CHANGED` history existed before it).
+- The `_prisma_migrations` table contains one failed/rolled-back attempt row for `20261111124000_phase1_leadership_rules_and_data` plus the successfully applied row; `prisma migrate status` reports the database as up to date.
+
+### Status: TESTED
 
 ---
 
@@ -251,16 +289,16 @@ This document tracks the implementation status of all features across Phases 1-7
 - [x] Permission names: `reports:read`, `reports:manage`, `customfields:manage`
 
 ### Testing
-- [ ] Public submission test (integration test for POST /api/reports without auth)
-- [ ] Custom fields CRUD test (integration test for field management)
-- [ ] Report notification test (verify outbox enqueues to President/VP/Secretary)
-- [ ] Permission test (verify access control on report endpoints)
+- [x] Public submission test (integration test for POST /api/reports without auth) — `tests/public-reports.test.ts`
+- [x] Custom fields CRUD test (integration test for field management) — `tests/custom-fields.test.ts`
+- [x] Report notification test (verify outbox enqueues to President/VP/Secretary) — `tests/public-reports.test.ts`
+- [x] Permission test (verify access control on report endpoints) — `tests/reports-profile.test.ts`
 - [ ] Attachment test (verify attachment API endpoints)
 - [ ] Report history test (verify status changes and assignment tracking)
 - [x] `npx tsc --noEmit` passes
 - [x] `npm run build` passes with all routes generated
 
-### Status: IN_PROGRESS (backend complete, frontend pages built, tests pending)
+### Status: IN_PROGRESS (submission, notifications, permissions, and field management tested; report attachment/history tests pending)
 
 ---
 
@@ -310,10 +348,79 @@ This document tracks the implementation status of all features across Phases 1-7
 - [x] `tests/cases.test.ts` covers registration, student lookup, multiple cases per student, unique Case IDs, required columns, search, filters/sorting/pagination, details, investigation, history preservation, reopen rules, all eight statuses, evidence upload/download protection, System Administrator denial, campus scope, investigator authorization, and audit history (23 tests)
 - [x] `tests/public-reports.test.ts` now boots an isolated test server (no writes to the real database), creates the notification recipients, and passes
 - [x] Notification outbox due-time comparison has a grace window, removing a clock-skew race in delivery tests
-- [x] Full suite: 89 tests pass
+- [x] Full suite at the Phase 6 baseline: 89 tests; current full suite: 111 tests pass
 - [x] `npx tsc --noEmit` passes
 - [x] `npm run build` passes (Next.js 16.4.5)
 - [x] `npm run db:deploy` reports no pending migrations
+
+### Status: TESTED
+
+---
+
+## PHASE 8 — MESSAGING, REPORTS & ANALYTICS, PROFILES, CASE RESOLVERS, CONFIGURABLE FIELD TYPES
+
+### Messaging (chat)
+- [x] Telegram/WhatsApp-style workspace: conversation list, search, unread badges, previews, sender names, timestamps, read status, reply quoting, attachments, groups, recipient picker, responsive layout
+- [x] PostgreSQL persistence via `Conversation`, `ConversationParticipant`, `ChatMessage`, and `ChatAttachment` (legacy `Message` and `/api/messages` remain mounted)
+- [x] Backend permission enforcement on conversation creation, sending, reading, marking read, participant management, attachments, and approvals
+- [x] University President, Peace Forum President, University Vice Presidents, and (conditionally) Peace Forum Vice Presidents can message all users
+- [x] Peace Forum Vice President group broadcasts are stored as `PENDING`, hidden from recipients, and delivered only after Peace Forum President approval
+- [x] Approval queue with approve/reject/return; reject and return require a reason and notify the sender (`approvalReason` stored and audited)
+- [x] Peace Forum Secretary may message PF executives only; other PF executives may message PF executives and cannot broadcast
+- [x] University VP and PF VP permissions are modelled separately (`messages:broadcast` vs `messages:broadcast:approval`)
+
+### Reports & Analytics
+- [x] Real database dashboard totals for students, cases, public reports, communication, and users (no mock values)
+- [x] Date-range and campus filters applied to aggregates, monthly series, status breakdowns, campus breakdown, and recent lists
+- [x] Cards, charts, status tables, and recent activity rendered in a conventional section layout
+- [x] PDF, Excel (XLSX), and CSV export from the analytics endpoint (`{ fileName, contentType, contentBase64 }`)
+- [x] Sensitive sections return `null` for roles that lack `student:read`, `case:read`, or `users:manage`
+- [x] Access accepts either `reports:read` or `reports:manage` (so a `reports:manage`-only PF VP works)
+
+### Profile
+- [x] Header profile icon uses a person icon (`UserRound`) and links to `/dashboard/profile` on every page and role
+- [x] View own name, username, email, phone, roles, permissions, campus, and account status
+- [x] Edit permitted details (full name, email, phone) with validation and duplicate-email protection
+- [x] Upload, fetch, and remove a profile photo (max 2 MB; JPEG/PNG/GIF/WebP)
+- [x] Password change through the existing secure change-password flow
+- [x] All changes persist to the real database
+
+### Registration field types
+- [x] Types: Text, Long text, Number, Date, Dropdown, Radio, Checkboxes, File upload
+- [x] Configurable options with required-options / options-not-allowed validation
+- [x] Required/optional, label, description, active/inactive, and ordering
+- [x] Edit/delete safeguards: `FIELD_IN_USE` prevents deleting a field that has answers; fields can be archived
+- [x] Type-based answer validation (number, date, dropdown/radio option membership, checkbox membership, file size/type)
+- [x] Dynamic form renders the correct control per type
+- [x] Checkbox answers stored `\u0001`-joined; file answers store bytes plus `fileName`, `mimeType`, and `size`; file download route provided
+
+### Case registration and resolvers
+- [x] Campus dropdown populated from Campus Management data via `GET /api/cases/options`
+- [x] "Reported By" renamed to "Case Resolver" with a dropdown of actual eligible executives (PF President, PF VPs, PF Secretary, authorized President's Office representative, authorized PF executives)
+- [x] "+ Add Case Resolver" supports multiple resolvers, prevents duplicates, and persists assignments
+- [x] Resolver identities appear on case details and assignment/removal is permission-gated (`case:manage`)
+- [x] Resolver data is hidden from public/unauthorized listings (case routes require `case:read`/`case:manage` and campus scope)
+- [x] Resolver changes are recorded in case history (`CASE_RESOLVERS_ASSIGNED`)
+
+### Layout cleanup
+- [x] Removed segmented/tab layouts for Users, Discipline Cases, Reports, Information Flow, User Management, University Settings, and Registration Fields
+- [x] Replaced with conventional pages, stacked sections, tables, and dialogs
+- [x] Case detail uses stacked sections (Case details / Investigation / Evidence / Case history)
+
+### Database
+- [x] Additive migration `20261206150000_phase7_messaging_reports_profiles` applied (no reset, no record deletion)
+- [x] Additive migration `20261206160000_restore_exclusive_role_index` restores the unique exclusive-role index dropped by an earlier migration
+- [x] Schema additions: `CustomFieldType` values (LONG_TEXT/RADIO/CHECKBOXES/FILE_UPLOAD), `ConversationType`, `ChatMessageStatus`, `User.profilePhoto*`, `RegistrationCustomField.description/orderNumber`, `CustomFieldAnswer.data/fileName/mimeType/size`, `CaseResolver`, `Conversation`, `ConversationParticipant`, `ChatMessage`, `ChatAttachment`
+
+### Testing
+- [x] `tests/messaging.test.ts` — direct messages, replies, attachments and participant-only download, recipient restrictions, PF VP pending/return/approve broadcast flow, university leadership broadcast, permission denial
+- [x] `tests/case-resolvers.test.ts` — options/candidates, campus scope, multi-resolver dedupe, invalid/out-of-campus rejection, replace/remove with history, unauthorized denial
+- [x] `tests/custom-fields.test.ts` extended — all field types, options validation, per-type answer validation, checkbox/file storage, file download, `FIELD_IN_USE` safeguard, archive and clean delete
+- [x] `tests/reports-profile.test.ts` — analytics totals vs DB, campus/date filters, exports (CSV/XLSX/PDF), sensitive-section hiding, profile edit/validation/email conflict, photo upload/fetch/remove, password change
+- [x] Full integration suite: 111 tests pass
+- [x] `npx tsc --noEmit` passes
+- [x] `npm run lint` passes with 0 errors (5 pre-existing warnings)
+- [x] `npm run build` passes (Next.js 16.4.5)
 
 ### Status: TESTED
 
@@ -332,6 +439,10 @@ This document tracks the implementation status of all features across Phases 1-7
 - Registration custom fields: TESTED (manager, required-field gate, and answer flow verified)
 - Public reporting: IN_PROGRESS (pages built, Turbopack resolution issues resolved with relative imports; submission flow verified via backend APIs)
 - Discipline case management: TESTED (registration, table/search/filters, details/investigation, evidence, statuses, history, permissions)
+- Messaging: TESTED (Chat UI, replies, attachments, groups, unread/read, approval queue, responsive layout)
+- Reports & Analytics: TESTED (real aggregates, filters, charts/tables, PDF/XLSX/CSV export, permission-gated sections)
+- Profile: TESTED (view/edit, photo, password change, available on every page/role)
+- Case resolvers: TESTED (campus options, multi-resolver, dedupe, history, permission-gated display)
 
 ### Backend Development
 - Leadership account management: IMPLEMENTED (provisioning-service.ts with all Phase 1 features: VP positions, chairman, campus assignments, duplicate prevention, role-based rules)
@@ -343,6 +454,10 @@ This document tracks the implementation status of all features across Phases 1-7
 - Password reset: TESTED (admin-issued one-time token)
 - Public student reporting: IN_PROGRESS (backend APIs complete, seed permissions added, frontend pages built and verified via `npm run build`)
 - Discipline case management: TESTED (case service/routes, student auto-retrieval, investigation, evidence, history, RBAC + campus scope)
+- Messaging service/routes: TESTED (conversation models, recipient rules, broadcast approval workflow, attachments, audit)
+- Reports analytics service/routes: TESTED (aggregates, filters, sensitive gates, exports)
+- Profile routes: TESTED (self-service view/edit, photo bytes, validation)
+- Case resolver service/routes: TESTED (eligible candidates, campus filtering, assignment history, options endpoint)
 
 ### Database Modeling
 - Account lifecycle statuses: TESTED (unified request statuses plus ACTIVE, SUSPENDED, DEACTIVATED, LOCKED, ARCHIVED)
@@ -351,6 +466,8 @@ This document tracks the implementation status of all features across Phases 1-7
 - Session tracking: TESTED (hashing, expiry, revocation, and logout-all)
 - Public reporting models: IN_PROGRESS (PublicReport, ReportField, ReportAnswer, ReportAttachment models; migration applied; permissions seeded)
 - Discipline case models: TESTED (DisciplinaryCase, CaseHistory, CaseEvidence, CaseInvestigator; migration applied; append-only history)
+- Messaging models: TESTED (Conversation, ConversationParticipant, ChatMessage, ChatAttachment; additive migration applied)
+- Profile and configurable-field storage: TESTED (profile photo bytes, field description/order, file answers, `CaseResolver`)
 
 ### Authorization
 - Role-based access control: VERIFIED (Dashboard & User Management verified)
@@ -358,16 +475,22 @@ This document tracks the implementation status of all features across Phases 1-7
 - Export permissions: TESTED for account CSV/XLSX/PDF
 - Report access permissions: VERIFIED (reports:read, reports:manage, customfields:manage)
 - Confidential case permissions: TESTED (case:read/case:manage plus campus scope; System Administrator denied; evidence protected)
+- Messaging permissions: TESTED (messages:read/send, messages:broadcast, messages:broadcast:approval, messages:approve)
+- Profile ownership: TESTED (users can only view/edit their own profile and photo)
+- Case resolver permissions: TESTED (assignment requires case:manage; identities hidden without case:read and campus scope)
 
 ### Testing
-- Full integration suite: 89 tests pass
-- Discipline case tests: `tests/cases.test.ts` (23 tests)
-- New Phase 7 tests: pending (public submission, custom fields CRUD, notifications, permissions, attachments, report history)
+- Full integration suite: 140 tests pass
+- Phase 2 authorization matrix: `tests/phase2-role-matrix.test.ts` (16 tests) + `tests/phase2-page-matrix.test.ts` (3 tests)
+- Discipline case tests: `tests/cases.test.ts` (23 tests) and `tests/case-resolvers.test.ts` (5 tests)
+- Messaging tests: `tests/messaging.test.ts` (6 tests)
+- Reports/profile tests: `tests/reports-profile.test.ts` (8 tests)
+- Configurable field tests: `tests/custom-fields.test.ts` (5 tests)
 - Phase 3 notification tests: `tests/account-requests.test.ts`
 - Session/lifecycle tests: `tests/auth.test.ts`
-- Student management tests: `tests/students.test.ts` and `tests/custom-fields.test.ts`
+- Student management tests: `tests/students.test.ts`
 - Typecheck: `npx tsc --noEmit` passes
-- Lint: `npm run lint` passes with 0 errors and 0 warnings
+- Lint: `npm run lint` passes with 0 errors (5 pre-existing warnings)
 - Build: `npm run build` passes
 
 ### Status: IN_PROGRESS
@@ -404,101 +527,78 @@ This document tracks the implementation status of all features across Phases 1-7
 - Rewrote `tests/cases.test.ts` (23 tests); full suite now 89 passing tests
 - `npx tsc --noEmit` and `npm run build` pass; `npm run db:deploy` reports no pending migrations
 
+### Phase 1A - provisioning rework + full verification
+**Implemented & tested.** Verified current state: `npx tsc --noEmit`, `npm test` **121/121**, `npx prisma generate`, `npm run lint` **0 errors** (5 pre-existing warnings), `npm run build`, `prisma migrate status`, `npm run db:deploy`, real DB + login + Chairman + in-app browser checks. No reset/delete. Build needed generated `.next` cleanup once; Prisma CLI needed a stray engine-locking process stopped once.
+
+**Implemented:** `createPendingProvisioning`, `approveProvisioning`, `bootstrapFirstChairman`; `PENDING_AUTHORIZATION`; linked `UserAccountRequest`; `positionId`; deferred role/campus/org-unit/exclusive/VP assignment; `POSITION_ASSIGNED`; immutable `AccountRequestDecision`; migration `20261207120000_provisioning_pending_position`; migration `20261207130000_account_authorization_position_fk_and_immutability`; `allowedTargetRoleNamesForActor`; creator maps; `tests/provisioning`. **API + frontend wired + verified.**
+
+**Frontend/backend verification:** `getManagementOptions(actorRole,actorId)` uses actual DB `users:request` + `creatorTargetRoleNames` + `allowedTargetRoleNamesForActor`, `createAllowed`, VP `positions`, inactive filtering; route passes actor. `getRequestFormOptions` uses `resolveAccountRequestActor`. `tests/provisioning-options`. **In-app browser (`office2`, Chairman):** login, `/dashboard`, `/dashboard/account-requests`, `/dashboard/account-approvals`, submit dialog; correct pending/rejected/returned UI + role-filtered targets + VP `positions` + pending list + history; no console errors. **Student provisioning unchanged.**
+
+**Real DB verification (2026-12-07):** `office2` confirmed + promoted to active `President's Office Chairman`; `office2` Chairman login + protected `/api/profile`; **PF President creates pending**; pending login denied; **Chairman approves via `/api/account-requests/:id/decision`.** Approved verification `phase1a.verify.mxdqxa99`: `PENDING_AUTHORIZATION?ACTIVE`; `SUBMITTED?APPROVED`; `Peace Values Education` + campus + org-unit; `mustChangePassword`; login after `ACTIVE`; immutable `SUBMITTED` + `APPROVED` + `AuditLog`. Another `phase1a.verify.mxdqw4zy` remains `PENDING_AUTHORIZATION` from the failed self-approval attempt. No test data removed. Office2 original `President's Office Staff` role + campus link replaced with Chairman + university-wide; no user/password/history deleted. Archived `office1` user preserved; **only its `President's Office Chairman` role assignment removed** per user request.
+
+### Phase 1 Req 2 — pending-user lifecycle + Chairman-only authorization (partial)
+- **Creators:** System Administrator + Peace Forum President + President's Office Chairman; PF Vice President + Secretary + others revoked (`users:request` removed); `users:request` added to System Administrator; PF President can create, **cannot** approve. Frontend `Account Requests` requires `users:approve`.
+- **Creator authorization verified against PostgreSQL** in `submitAccountRequest`, `resubmitAccountRequest`, `resolveAccountRequestActor`, `getAccountRequestActor`; forged role labels ignored.
+- **Created real `PENDING_AUTHORIZATION` user immediately** + link `approvedUserId`; no `ACTIVE` on creation; duplicate prevention.
+- **Chairman-only** active `President's Office Chairman` + `users:approve` in **service + repository + route**; `decideAccountRequest` re-checks; exact error “Only the President's Office Chairman can decide account requests.”; PF President/System Administrator cannot approve/reject/return.
+- **Approve→ACTIVE** (role/campus/org-unit; purge sessions; no duplicate); **reject→`REJECTED`** + reason + purge; **return→history + resubmission** + `PENDING_AUTHORIZATION`; rejected users can’t log in.
+- **Pending/rejected can’t log in or access protected APIs** (`ACTIVE` checks in login + `requireSession` + `requirePasswordChanged`); pending-user sessions purged.
+- **Immutable history:** `AccountRequestDecision` `previousStatus`/`newStatus`; **`onDelete: Restrict`**; additive migration `20261207110000_account_authorization_history` applied; pending migration `20261207100000_phase1_pending_authorization` applied; audit detail previous/new.
+- **Notifications:** Chairman on submitted/resubmitted; requester + University President + University VPs + Chairman on approve; requester on reject/return; **not PF President as authorizer**; dedupe keys; no PF President authorizer notifications.
+- **Migrations `20261207100000_phase1_pending_authorization` + `20261207110000_account_authorization_history` applied;** `npx prisma generate`, `npm test` **121/121**, `npx tsc --noEmit`, `npm run lint` (0 errors), `npm run build`, `npm run db:deploy` pass.
+- **AccountRequestRole fixed; tests updated** (`account-requests`, `auth`, `role-change`); conflicting “rejected no account created” rewritten; unauthorized creators + forged-role tests added.
+
+### Phase 9 — Messaging recipient fix + single sign out + strict role-change authorization
+
+**Requirement 1 implemented & tested (`tests/role-change.test.ts`, 3 tests):**
+- `PATCH /api/users/:userId/role` is now registered before the general user-management gate and authorizes **only** `University President` and `President's Office Chairman`.
+- No System Administrator, Peace Forum President, Vice President, Secretary, or other executive may change roles.
+- Role assignment schema requires explicit `confirm: true` and a non-empty `reason`.
+- Blocks self-role-change, protected accounts, target System Administrator, target Peace Forum President, exclusive-role conflicts; organizational-unit matching preserved.
+- Immutable `USER_ROLE_CHANGED` audit now records `actorId`, `newRole`, `previousRoles`, `previousRole`, `reason`, timestamp (existing immutable trigger). Keeps backward-compatible `role`.
+
+### Phase 9 — Messaging recipient fix + single sign out
+- Fixed message page where users were not appearing / no one could send messages
+- `GET /api/messaging/recipients` now needs only an authenticated session and returns all active users except self
+- Recipient discovery no longer requires the recipient to have `messages:read`; send permissions and PF-executive recipient rules are still enforced on conversation/message creation
+- Re-applied additive `prisma db:seed` to restore messaging permissions on roles (no records removed)
+- Full integration suite now **114 tests pass**; `npx prisma generate`, `npx tsc --noEmit`, `npm run lint` (0 errors), `npm run build` pass
+- Note: `npx prisma generate` on Windows can hit `EPERM` renaming `query_engine-windows.dll.node` if a leftover `node`/`tsx` process holds the engine; stop that process (or the dev server) and re-run. No Prisma schema change was made in this phase
+- Consolidated to exactly one Sign Out action, inside the profile menu opened by the profile icon; removed header Sign out + Sign out everywhere; profile and password functionality preserved
+
+### Phase 8 — Messaging, Reports & Analytics, Profiles, Case Resolvers, Configurable Fields
+- Added messaging models, service, routes, and a responsive chat workspace with replies, attachments, groups, unread/read state, and a Peace Forum President approval queue for PF VP broadcasts
+- Added `messages:broadcast`, `messages:broadcast:approval`, and `messages:approve` permissions and assigned them in `prisma/seed.ts`
+- Added real reports analytics with date/campus filters, permission-gated sections, and PDF/XLSX/CSV export
+- Added self-service profile view/edit, profile photo upload/remove, and password change
+- Extended registration custom fields to Text, Long text, Number, Date, Dropdown, Radio, Checkboxes, and File upload with options, validation, ordering, archive, and `FIELD_IN_USE` delete safeguard
+- Renamed "Reported By" to "Case Resolver" and added eligible-executive selection, multi-resolver support, duplicate prevention, campus filtering, and history
+- Replaced segmented/tab layouts with conventional stacked sections across the affected workspaces
+- Added additive migration `20261206150000_phase7_messaging_reports_profiles` and `20261206160000_restore_exclusive_role_index`
+- Added `tests/messaging.test.ts`, `tests/case-resolvers.test.ts`, `tests/reports-profile.test.ts`, and extended `tests/custom-fields.test.ts`
+- Full suite: 111 tests pass; `npx tsc --noEmit`, `npm run lint` (0 errors), and `npm run build` pass
+
 ---
 
-*Document generated for DUPFIMS Phases 1-7 development tracking*
-
-### Frontend
-- [x] Student management page with search, filters, sorting, pagination, and row actions
-- [x] Student create/edit form with authorized campus selection
-- [x] Student profile page with record details, audit history, and related activity panels
-- [x] CSV/XLSX import preview with validation errors, account-role selection, and duplicate feedback
-- [x] CSV/XLSX export for authorized users
-- [x] Registration custom-field manager under Dashboard > Settings for Peace Forum President
-- [x] `/complete-profile` page forces required registration-field answers before dashboard use
-- [x] Current/login password fields accept historical 128-byte passwords with updated hint
-
-### Backend
-- [x] Student CRUD with permission and campus-scope enforcement, audit logging, and history records
-- [x] Dependency-free CSV and real XLSX parsing/export in `backend/students/spreadsheet.ts`
-- [x] Import header aliases, default sex/program/academic year/campus values, and duplicate detection
-- [x] Optional ID-based account provisioning with username/password = student ID and forced password change
-- [x] Custom-field manager APIs and member answer APIs with required-field gate
-- [x] Session reports `customFieldsPending`; login and change-password redirects route to `/complete-profile`
-- [x] Optional query validation and custom-field gate path handling fixed during integration testing
-
-### Database
-- [x] Student, StudentHistory, RegistrationCustomField, and CustomFieldAnswer models with indexes
-- [x] `20261122120000_phase5_student_management` migration created and validated with Prisma
-- [x] `customfields:manage` permission and Peace Forum President grants present in `prisma/seed.ts`
-- [x] Test suite recreates the isolated test database; the real `dilla_peace_forum` database is untouched
-
-### Authorization
-- [x] `student:read`, `student:manage`, `student:import`, `settings:manage`, and `customfields:manage` enforced
-- [x] Campus-scoped officers only see and edit students in their assigned campuses
-- [x] Custom-field management restricted to `customfields:manage`
-- [x] Global gate skips only `/api/custom-fields/me` so required answers can be completed
-
-### Testing
-- [x] `tests/students.test.ts` covers CRUD, campus scope, CSV/XLSX import, ID login, duplicates, and export
-- [x] `tests/custom-fields.test.ts` covers manager authorization, gating, answer validation, and unlock
-- [x] Full integration suite: 47 tests pass
-- [x] `npx tsc --noEmit` passes
-- [x] `npm run lint` passes with 0 errors (6 pre-existing warnings)
-- [x] `npm run build` passes with all Phase 5 routes generated
-
-### Status: TESTED
-
----
-
-## GLOBAL TRACKING
-
-### Frontend Development
-- Dashboard: IMPLEMENTED (verified, 26 tests pass)
-- User Management: IMPLEMENTED (verified)
-- Navigation: IMPLEMENTED (hamburger, collapse, scroll position, permission filtering, compact table all verified)
-- Account Requests: TESTED (workspace, notifications, approval flow, and duplicate-action prevention verified)
-- Password visibility: IMPLEMENTED (integrated across all forms)
-- Security features: IN_PROGRESS (auth/session/lockout/lifecycle verified)
-- Student Management: TESTED (student CRUD, profile, import/export, and campus scope verified)
-- Registration custom fields: TESTED (manager, required-field gate, and answer flow verified)
-
-### Backend Development
-- Leadership account management: IMPLEMENTED (provisioning-service.ts with all Phase 1 features: VP positions, chairman, campus assignments, duplicate prevention, role-based rules)
-- Account request workflow: TESTED (submit, approve, reject, return, resubmit, and authorization verified)
-- Notification system: TESTED (approval recipients, decision recipients, duplicate prevention, outbox dedupe/retry verified)
-- Authentication/security: TESTED (expiry, normal logout, logout-all, status-change revocation, lockout, and archive/restore)
-- Student import/export: TESTED (CSV/XLSX parse and export)
-- Account CSV/XLSX/PDF export: TESTED
-- Password reset: TESTED (admin-issued one-time token)
-
-### Database Modeling
-- Account lifecycle statuses: TESTED (unified request statuses plus ACTIVE, SUSPENDED, DEACTIVATED, LOCKED, ARCHIVED)
-- Audit history: TESTED (append-only at DB level; covers creation, position assignments, approvals, lifecycle events, etc.)
-- Position management: IMPLEMENTED (5 VP positions with assignment tracking, chairman management)
-- Session tracking: TESTED (hashing, expiry, revocation, and logout-all)
-
-### Authorization
-- Role-based access control: VERIFIED (Dashboard & User Management verified)
-- Lifecycle permissions: CURRENT INTENTIONAL RULE (users:manage gate and protected-account guard)
-- Export permissions: TESTED for account CSV/XLSX/PDF
-
-### Testing
-- Full integration suite: 89 tests pass
-- Discipline case tests: `tests/cases.test.ts`
-- New Phase 5 tests: `tests/students.test.ts` and `tests/custom-fields.test.ts`
-- Phase 3 notification tests: `tests/account-requests.test.ts`
-- Session/lifecycle tests: `tests/auth.test.ts`
-- Account export tests: `tests/user-management.test.ts`
-- Typecheck: `npx tsc --noEmit` passes
-- Lint: `npm run lint` passes with 0 errors and 0 warnings
-- Build: `npm run build` passes
+*Document generated for DUPFIMS Phases 1-8 development tracking*
 
 ---
 
 ## CHANGE LOG
 
 ### Recent Changes
+- Phase 2 complete: exhaustive per-role/record/field/action/page/protected-API/sensitive/real-DB authorization matrix added (`tests/phase2-role-matrix.test.ts`, `tests/phase2-page-matrix.test.ts`, `tests/helpers/role-permissions.ts`)
+- Phase 2 reports: campus scoping enforced in list/detail/status; `REPORTS_ACCESSED`, `REPORT_VIEWED`, `REPORT_STATUS_CHANGED`, `REPORT_ASSIGNED`, `REPORTS_EXPORTED`, `STUDENTS_EXPORTED`, `USERS_EXPORTED` audit events
+- Phase 2 profiles: private contact gated by `profile:contact:read` (University President + Chairman only); self always sees own contact; PF President sees PF executive profiles without contact
+- Phase 2 cases: `GET /api/cases/investigator-lookup` replaces the account-management `/api/users` lookup for investigator search
+- Phase 2 access: `src/lib/module-access.ts` is the single source for page guards and navigation; Information Flow accepts `information:read` or `information:submit`; audit history page available to all authenticated accounts
+- Phase 2 verification: 140/140 tests, `tsc`, lint 0 errors/0 warnings, build, `prisma migrate status`, and read-only real-DB audit (15 roles, 0 drift; office2 active Chairman; office1 archived)
+- Phase 8 messaging: responsive chat workspace, PostgreSQL persistence, recipient rules, attachments/replies/groups, and PF VP broadcast approval flow
+- Phase 8 reports: real analytics aggregates with date/campus filters and PDF/XLSX/CSV export
+- Phase 8 profile: self-service view/edit, profile photo, and password change on every page/role
+- Phase 8 case resolvers: eligible-executive selection, multiple resolvers, dedupe, campus filtering, and history
+- Phase 8 custom fields: all eight field types, options, validation, ordering, files, and `FIELD_IN_USE` safeguard
+- Removed segmented/tab layouts from Users, Discipline Cases, Reports, Information Flow, User Management, University Settings, and Registration Fields
 - Added admin-mediated one-time password reset tokens with public redemption page and session revocation
 - Added server-side PDF account export using pdfkit
 - Added in-app Vice President reassignment and Peace Forum President succession with audited history
@@ -546,4 +646,8 @@ This document tracks the implementation status of all features across Phases 1-7
 2. Update IMPLEMENTATION_STATUS.md after each phase
 
 ---
-*Document generated for DUPFIMS Phases 1-7 development tracking*
+*Document generated for DUPFIMS Phases 1-8 development tracking*
+
+
+
+

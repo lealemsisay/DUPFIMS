@@ -5,12 +5,12 @@ import {
   Building2,
   ChartNoAxesCombined,
   ClipboardList,
-  FileText,
   Gauge,
   Mail,
   Menu,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   UserRound,
   UsersRound,
   X,
@@ -21,36 +21,42 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import type { ReactNode } from "react";
+import { canAccessDashboardRoute } from "@/lib/module-access";
 
 const navigation = [
-  { label: "Dashboard", href: "/dashboard", icon: Gauge, permission: "dashboard:read" },
-  { label: "Student Management", href: "/dashboard/students", icon: UsersRound, permission: "student:read" },
+  { label: "Dashboard", href: "/dashboard", icon: Gauge },
+  { label: "Student Management", href: "/dashboard/students", icon: UsersRound },
   {
     label: "Disciplinary Cases",
     href: "/dashboard/cases",
     icon: ShieldAlert,
-    permission: "case:read",
   },
   {
     label: "Information Flow",
     href: "/dashboard/information",
     icon: ClipboardList,
-    permission: "information:read",
   },
-  { label: "Notifications", href: "/dashboard/notifications", icon: Bell, permission: "notifications:read" },
-  { label: "Messages", href: "/dashboard/messages", icon: Mail, permission: "messages:read" },
+  { label: "Notifications", href: "/dashboard/notifications", icon: Bell },
+  { label: "Messages", href: "/dashboard/messages", icon: Mail },
   {
     label: "Reports and Analytics",
     href: "/dashboard/reports",
     icon: ChartNoAxesCombined,
-    permission: "reports:read",
   },
-  { label: "User Management", href: "/dashboard/users", icon: UserRound, permission: "users:read" },
-  { label: "Campus Management", href: "/dashboard/campuses", icon: Building2, permission: "campuses:manage" },
-  { label: "Account Requests", href: "/dashboard/account-requests", icon: UserRound, permission: "users:request" },
-  { label: "University Settings", href: "/dashboard/settings", icon: Settings, permission: "settings:manage" },
-  { label: "My Profile", href: "/dashboard/profile", icon: FileText },
+  { label: "User Management", href: "/dashboard/users", icon: UserRound },
+  { label: "Campus Management", href: "/dashboard/campuses", icon: Building2 },
+  // Account Requests: available to authorized creators (users:request).
+  // Account Approvals: strictly President's Office Chairman (users:approve).
+  { label: "Account Requests", href: "/dashboard/account-requests", icon: UserRound },
+  { label: "Account Approvals", href: "/dashboard/account-approvals", icon: ShieldCheck },
+  { label: "University Settings", href: "/dashboard/settings", icon: Settings },
+  { label: "Audit Logs", href: "/dashboard/audit-logs", icon: ShieldCheck },
+  { label: "My Profile", href: "/dashboard/profile", icon: UserRound },
 ];
+
+function routeFromHref(href: string) {
+  return href === "/dashboard" ? "dashboard" : href.replace(/^\/dashboard\//, "");
+}
 
 type DashboardShellProps = {
   children: ReactNode;
@@ -70,7 +76,7 @@ export function DashboardShell({
   const [compactViewport, setCompactViewport] = useState(false);
   const [signOutError, setSignOutError] = useState<string>();
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const [isSigningOutAll, setIsSigningOutAll] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
   const pathname = usePathname();
   const router = useRouter();
@@ -175,24 +181,6 @@ export function DashboardShell({
     }
   }
 
-  async function handleSignOutAll() {
-    setSignOutError(undefined);
-    setIsSigningOutAll(true);
-    try {
-      const response = await fetch("/api/auth/logout-all", { method: "POST" });
-      if (!response.ok) {
-        setSignOutError("Unable to sign out everywhere. Please try again.");
-        return;
-      }
-      router.replace("/");
-      router.refresh();
-    } catch {
-      setSignOutError("Unable to sign out everywhere. Please try again.");
-    } finally {
-      setIsSigningOutAll(false);
-    }
-  }
-
   return (
     <div className="dashboard-root">
       <header className="dashboard-header">
@@ -248,36 +236,50 @@ export function DashboardShell({
               </span>
             </Link>
           ) : null}
-          <Link
-            className="user-avatar"
-            href="/dashboard/profile"
-            aria-label="Open my profile"
-          >
-            <UserRound aria-hidden="true" size={19} />
-          </Link>
+          <div className="profile-menu-wrap">
+            <button
+              className="user-avatar"
+              type="button"
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              aria-label="Open my profile menu"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+            >
+              <UserRound aria-hidden="true" size={19} />
+            </button>
+            {profileMenuOpen ? (
+              <div className="profile-menu" role="menu">
+                <span className="profile-menu-name">{userName}</span>
+                <span className="profile-menu-email">{userEmail}</span>
+                <Link
+                  className="profile-menu-item"
+                  href="/dashboard/profile"
+                  role="menuitem"
+                  onClick={() => setProfileMenuOpen(false)}
+                >
+                  <UserRound aria-hidden="true" size={15} />
+                  My Profile
+                </Link>
+                <button
+                  className="profile-menu-item profile-menu-signout"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    void handleSignOut();
+                  }}
+                  disabled={isSigningOut}
+                >
+                  <LogOut aria-hidden="true" size={15} />
+                  {isSigningOut ? "Signing out..." : "Sign out"}
+                </button>
+              </div>
+            ) : null}
+          </div>
           <span className="user-details">
             <strong>{userName}</strong>
             <span>{userEmail}</span>
           </span>
-          <button
-            className="signout-button"
-            type="button"
-            onClick={handleSignOut}
-            disabled={isSigningOut || isSigningOutAll}
-          >
-            <LogOut aria-hidden="true" size={15} />
-            {isSigningOut ? "Signing out..." : "Sign out"}
-          </button>
-          <button
-            className="signout-button"
-            type="button"
-            onClick={handleSignOutAll}
-            disabled={isSigningOut || isSigningOutAll}
-            title="End every active session for this account"
-          >
-            <LogOut aria-hidden="true" size={15} />
-            {isSigningOutAll ? "Ending sessions..." : "Sign out everywhere"}
-          </button>
         </div>
       </header>
       {signOutError ? (
@@ -321,11 +323,15 @@ export function DashboardShell({
           </div>
           <nav className="dashboard-nav" aria-label="Main navigation">
             {navigation
-              .filter(({ permission }) => !permission || permissions.includes(permission))
+              .filter(({ href }) => canAccessDashboardRoute(routeFromHref(href), permissions))
               .map(({ label, href, icon: Icon }) => {
                 const isActive =
                   pathname === href ||
                   (href !== "/dashboard" && pathname.startsWith(`${href}/`));
+                const displayLabel =
+                  href === "/dashboard/audit-logs" && !permissions.includes("audit:read")
+                    ? "My Audit History"
+                    : label;
                 return (
                   <Link
                     className={`dashboard-nav-link${isActive ? " is-active" : ""}`}
@@ -334,14 +340,14 @@ export function DashboardShell({
                     scroll={false}
                     aria-current={isActive ? "page" : undefined}
                     onClick={() => setMobileMenuOpen(false)}
-                    title={sidebarCollapsed ? label : undefined}
+                    title={sidebarCollapsed ? displayLabel : undefined}
                   >
                     <Icon
                       className="dashboard-nav-icon"
                       aria-hidden="true"
                       size={17}
                     />
-                    {sidebarCollapsed ? null : <span>{label}</span>}
+                    {sidebarCollapsed ? null : <span>{displayLabel}</span>}
                   </Link>
                 );
               })}

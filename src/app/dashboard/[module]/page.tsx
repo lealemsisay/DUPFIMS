@@ -11,6 +11,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { UserManagement } from "@/components/user-management";
+import { UserDirectoryReadonly } from "@/components/user-directory-readonly";
 import { CampusManagement } from "@/components/campus-management";
 import { AccountRequestWorkspace } from "@/components/account-request-workspace";
 import { AccountApprovalWorkspace } from "@/components/account-approval-workspace";
@@ -19,19 +20,10 @@ import { getAppSession } from "@/lib/backend-api";
 import { CasesList } from "@/components/cases-list";
 import { InformationWorkspace } from "@/components/information-workspace";
 import { MessagesWorkspace } from "@/components/messages-workspace";
-
-const modulePermissions: Record<string, string> = {
-  cases: "case:read",
-  information: "information:read",
-  notifications: "notifications:read",
-  messages: "messages:read",
-  reports: "reports:read",
-  users: "users:read",
-  "account-requests": "users:request",
-  "account-approvals": "users:approve",
-  campuses: "campuses:manage",
-  profile: "dashboard:read",
-} as const;
+import { ReportsWorkspace } from "@/components/reports-workspace";
+import { ProfileWorkspace } from "@/components/profile-workspace";
+import { AuditLogsWorkspace } from "@/components/audit-logs-workspace";
+import { canAccessDashboardRoute } from "@/lib/module-access";
 
 const modules = {
   cases: {
@@ -92,6 +84,11 @@ const modules = {
       "Your account information and profile settings will be available here.",
     icon: FileText,
   },
+  "audit-logs": {
+    title: "Audit Logs",
+    description: "Immutable audit history and authorization decisions.",
+    icon: ClipboardList,
+  },
 } as const;
 
 export default async function DashboardModulePage({
@@ -105,8 +102,7 @@ export default async function DashboardModulePage({
 
   const session = await getAppSession();
   if (!session?.user.id) redirect("/");
-  const requiredPermission = modulePermissions[module as keyof typeof modulePermissions];
-  if (requiredPermission && !session.user.permissions.includes(requiredPermission)) {
+  if (!canAccessDashboardRoute(module, session.user.permissions)) {
     notFound();
   }
 
@@ -126,23 +122,52 @@ export default async function DashboardModulePage({
     );
   }
 
-    if (module === "users") {
+  if (module === "users") {
     const managerRole = session.user.roles.find(
       (role) =>
         role === "System Administrator" || role === "Peace Forum President",
     );
     if (managerRole) return <UserManagement managerRole={managerRole} />;
-    return <AccountRequestWorkspace />;
+    // Leadership roles with users:read get a strictly read-only directory.
+    if (session.user.permissions.includes("users:read")) {
+      return <UserDirectoryReadonly />;
+    }
+    const isChairman =
+      session.user.roles.includes("President's Office Chairman") &&
+      session.user.permissions.includes("users:approve");
+    if (isChairman) return <AccountApprovalWorkspace />;
+    if (session.user.permissions.includes("users:request")) {
+      return <AccountRequestWorkspace />;
+    }
+    notFound();
   }
   if (module === "account-requests") return <AccountRequestWorkspace />;
   if (module === "account-approvals") {
-    if (!session.user.roles.includes("Peace Forum President")) notFound();
+    const isChairman =
+      session.user.roles.includes("President's Office Chairman") &&
+      session.user.permissions.includes("users:approve");
+    if (!isChairman) notFound();
     return <AccountApprovalWorkspace />;
   }
   if (module === "campuses") return <CampusManagement />;
   if (module === "notifications") return <NotificationsWorkspace />;
   if (module === "information") return <InformationWorkspace currentUserId={session.user.id} />;
   if (module === "messages") return <MessagesWorkspace currentUserId={session.user.id} />;
+  if (module === "reports") {
+    return (
+      <section className="module-page" aria-labelledby="module-title">
+        <ReportsWorkspace />
+      </section>
+    );
+  }
+  if (module === "profile") {
+    return (
+      <section className="module-page" aria-labelledby="module-title">
+        <ProfileWorkspace />
+      </section>
+    );
+  }
+  if (module === "audit-logs") return <AuditLogsWorkspace />;
 
   
   // ---------- OTHER MODULES (placeholder) ----------

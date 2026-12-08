@@ -87,9 +87,17 @@ type CaseDetail = {
   updatedBy: { id: string; fullName: string } | null;
   evidence: CaseEvidence[];
   investigators: CaseInvestigator[];
+  resolvers: CaseResolverEntry[];
   history: CaseHistoryEntry[];
   createdAt: string;
   updatedAt: string;
+};
+
+type CaseResolverEntry = {
+  userId: string;
+  assignedAt: string;
+  user: { id: string; fullName: string; username: string };
+  assignedBy: { id: string; fullName: string } | null;
 };
 
 type UserSearchResult = {
@@ -97,6 +105,15 @@ type UserSearchResult = {
   fullName: string;
   username: string;
   roles: Array<{ role: { name: string } }>;
+};
+
+type ResolverOption = {
+  id: string;
+  fullName: string;
+  username: string;
+  roles: string[];
+  campusIds: string[] | null;
+  hasPhoto: boolean;
 };
 
 // ─────────────────────────── Constants ───────────────────────────
@@ -134,6 +151,7 @@ const historyActionLabels: Record<string, string> = {
   FINDINGS_RECORDED: "Findings Recorded",
   DECISION_RECORDED: "Decision Recorded",
   INVESTIGATORS_ASSIGNED: "Investigators Assigned",
+  CASE_RESOLVERS_ASSIGNED: "Case Resolvers Assigned",
 };
 
 const allStatuses: CaseStatus[] = [
@@ -201,8 +219,7 @@ function StatusBadge({ status }: { status: CaseStatus }) {
 
 // ─────────────────────────── Main Component ───────────────────────────
 
-type Tab = "overview" | "investigation" | "evidence" | "history";
-
+// Case details are shown as stacked sections instead of tabs.
 export function CasesDetail({
   caseId,
   canManage,
@@ -214,7 +231,6 @@ export function CasesDetail({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [tab, setTab] = useState<Tab>("overview");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -290,47 +306,34 @@ export function CasesDetail({
         </div>
       )}
 
-      {/* ── Tab bar ── */}
-      <div className="case-tab-bar">
-        {(["overview", "investigation", "evidence", "history"] as Tab[]).map((t) => (
-          <button
-            key={t}
-            type="button"
-            className={`case-tab${tab === t ? " is-active" : ""}`}
-            onClick={() => setTab(t)}
-          >
-            {t === "overview" && <FileText size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
-            {t === "investigation" && <UserCheck size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
-            {t === "evidence" && <Paperclip size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
-            {t === "history" && <History size={13} style={{ marginRight: 5, verticalAlign: "middle" }} />}
-            {t.charAt(0).toUpperCase() + t.slice(1)}
-            {t === "evidence" && caseData.evidence.length > 0 && (
-              <span style={{ marginLeft: 6, background: "var(--du-green)", color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 10 }}>
-                {caseData.evidence.length}
-              </span>
-            )}
-            {t === "history" && (
-              <span style={{ marginLeft: 6, background: "#e5e7eb", color: "#374151", borderRadius: 10, padding: "1px 7px", fontSize: 10 }}>
-                {caseData.history.length}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {/* ── Tab content ── */}
-      {tab === "overview" && (
+      {/* ── Case details ── */}
+      <section className="case-section" aria-labelledby="case-overview-heading">
+        <h2 id="case-overview-heading" className="case-section-heading">
+          <FileText size={16} aria-hidden="true" /> Case details
+        </h2>
         <OverviewTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
-      )}
-      {tab === "investigation" && (
+      </section>
+
+      <section className="case-section" aria-labelledby="case-investigation-heading">
+        <h2 id="case-investigation-heading" className="case-section-heading">
+          <UserCheck size={16} aria-hidden="true" /> Investigation
+        </h2>
         <InvestigationTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
-      )}
-      {tab === "evidence" && (
+      </section>
+
+      <section className="case-section" aria-labelledby="case-evidence-heading">
+        <h2 id="case-evidence-heading" className="case-section-heading">
+          <Paperclip size={16} aria-hidden="true" /> Evidence ({caseData.evidence.length})
+        </h2>
         <EvidenceTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
-      )}
-      {tab === "history" && (
+      </section>
+
+      <section className="case-section" aria-labelledby="case-history-heading">
+        <h2 id="case-history-heading" className="case-section-heading">
+          <History size={16} aria-hidden="true" /> Case history ({caseData.history.length})
+        </h2>
         <HistoryTab history={caseData.history} />
-      )}
+      </section>
     </section>
   );
 }
@@ -351,8 +354,6 @@ function OverviewTab({
   const [description, setDescription] = useState(caseData.description);
   const [incidentDate, setIncidentDate] = useState(caseData.incidentDate.substring(0, 10));
   const [location, setLocation] = useState(caseData.location);
-  const [reportedBy, setReportedBy] = useState(caseData.reportedBy);
-  const [reportedByPhone, setReportedByPhone] = useState(caseData.reportedByPhone ?? "");
   const [notes, setNotes] = useState(caseData.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -370,8 +371,6 @@ function OverviewTab({
           description: description.trim(),
           incidentDate,
           location: location.trim(),
-          reportedBy: reportedBy.trim(),
-          reportedByPhone: reportedByPhone.trim() || null,
           notes: notes.trim() || null,
         }),
       });
@@ -469,16 +468,6 @@ function OverviewTab({
               <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
               <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} required style={fieldStyle} />
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
-              <div>
-                <label style={labelStyle}>Reported By <span style={{ color: "#c0392b" }}>*</span></label>
-                <input type="text" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} required style={fieldStyle} />
-              </div>
-              <div>
-                <label style={labelStyle}>Reporter Phone</label>
-                <input type="tel" value={reportedByPhone} onChange={(e) => setReportedByPhone(e.target.value)} style={fieldStyle} />
-              </div>
-            </div>
             <div style={{ marginBottom: 14 }}>
               <label style={labelStyle}>Notes</label>
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} style={{ ...fieldStyle, resize: "vertical" }} />
@@ -495,7 +484,12 @@ function OverviewTab({
               ["Case Type", caseData.caseType],
               ["Incident Date", formatDate(caseData.incidentDate)],
               ["Location", caseData.location],
-              ["Reported By", caseData.reportedBy + (caseData.reportedByPhone ? ` (${caseData.reportedByPhone})` : "")],
+              [
+                "Case Resolver",
+                caseData.resolvers.length
+                  ? caseData.resolvers.map((resolver) => resolver.user.fullName).join(", ")
+                  : caseData.reportedBy,
+              ],
               ["Registered By", caseData.createdBy?.fullName ?? "—"],
               ["Last Updated By", caseData.updatedBy?.fullName ?? "—"],
               ["Created", formatDateTime(caseData.createdAt)],
@@ -598,6 +592,21 @@ function InvestigationTab({
   const [invError, setInvError] = useState<string>();
   const invTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  // Case resolvers
+  const [resolverOptions, setResolverOptions] = useState<ResolverOption[]>([]);
+  const [selectedResolvers, setSelectedResolvers] = useState<string[]>(() =>
+    caseData.resolvers.map((resolver) => resolver.userId),
+  );
+  const [resolverToAdd, setResolverToAdd] = useState("");
+  const [savingResolvers, setSavingResolvers] = useState(false);
+  const [resolverError, setResolverError] = useState<string>();
+
+  useEffect(() => {
+    apiJson<{ resolvers: ResolverOption[] }>("/api/cases/options")
+      .then((data) => setResolverOptions(data.resolvers ?? []))
+      .catch(() => setResolverOptions([]));
+  }, []);
+
   // ── Investigator search ──
   useEffect(() => {
     clearTimeout(invTimer.current);
@@ -610,7 +619,7 @@ function InvestigationTab({
     invTimer.current = setTimeout(async () => {
       setInvLoading(true);
       try {
-        const d = await apiJson<{ users?: UserSearchResult[] }>(`/api/users?search=${encodeURIComponent(invSearch)}&status=ACTIVE&pageSize=10`);
+        const d = await apiJson<{ users?: UserSearchResult[] }>(`/api/cases/investigator-lookup?query=${encodeURIComponent(invSearch)}`);
         setInvResults(d.users ?? []);
         setInvShowDropdown(true);
       } catch {
@@ -682,8 +691,24 @@ function InvestigationTab({
     }
   }
 
-  async function saveInvestigators() {
-    setSavingInv(true);
+  async function saveResolvers() {
+    setSavingResolvers(true);
+    setResolverError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resolverIds: selectedResolvers }),
+      });
+      onUpdated("Case resolvers updated.");
+    } catch (err) {
+      setResolverError(err instanceof Error ? err.message : "Failed to update case resolvers.");
+    } finally {
+      setSavingResolvers(false);
+    }
+  }
+
+  async function saveInvestigators() {    setSavingInv(true);
     setInvError(undefined);
     try {
       await apiJson(`/api/cases/${caseData.id}`, {
@@ -775,6 +800,71 @@ function InvestigationTab({
               Current status: <strong>{statusLabels[caseData.status]}</strong>
             </span>
           )}
+        </div>
+      </div>
+
+      {/* ── Case Resolvers ── */}
+      <div style={sectionStyle}>
+        <h3 style={sectionTitle}>Case Resolvers</h3>
+        {resolverError && <div className="user-alert is-error" style={{ marginBottom: 12 }}>{resolverError}</div>}
+        <div style={{ marginBottom: 12 }}>
+          {selectedResolvers.length === 0 ? (
+            <p style={{ fontSize: 13, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif", margin: 0 }}>
+              No case resolvers assigned yet.
+            </p>
+          ) : (
+            selectedResolvers.map((userId) => {
+              const resolver = resolverOptions.find((option) => option.id === userId);
+              const assigned = caseData.resolvers.find((item) => item.userId === userId);
+              return (
+                <div key={userId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 4, marginBottom: 6, fontSize: 13, fontFamily: "Arial, Helvetica, sans-serif" }}>
+                  <ShieldAlert size={14} style={{ color: "var(--du-green)" }} />
+                  <span style={{ flex: 1 }}>
+                    <strong>{resolver?.fullName ?? assigned?.user.fullName ?? "Case resolver"}</strong>
+                    {resolver?.roles.length ? (
+                      <span style={{ color: "var(--muted)" }}> — {resolver.roles.join(", ")}</span>
+                    ) : null}
+                  </span>
+                  <button type="button" onClick={() => setSelectedResolvers((prev) => prev.filter((id) => id !== userId))} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)" }} aria-label="Remove case resolver">
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 260px", maxWidth: 380 }}>
+            <label style={{ display: "block", fontSize: 12, marginBottom: 4, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>Add case resolver</label>
+            <select value={resolverToAdd} onChange={(e) => setResolverToAdd(e.target.value)} style={fieldStyle}>
+              <option value="">Select an eligible executive</option>
+              {resolverOptions
+                .filter((option) => !selectedResolvers.includes(option.id))
+                .map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.fullName} — {option.roles.join(", ")}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="user-secondary-button"
+            style={{ fontSize: 12 }}
+            disabled={!resolverToAdd}
+            onClick={() => {
+              if (!resolverToAdd) return;
+              setSelectedResolvers((prev) => [...new Set([...prev, resolverToAdd])]);
+              setResolverToAdd("");
+            }}
+          >
+            Add resolver
+          </button>
+        </div>
+        <div style={{ marginTop: 14 }}>
+          <button type="button" className="user-primary-button" onClick={() => void saveResolvers()} disabled={savingResolvers} style={{ fontSize: 12 }}>
+            {savingResolvers ? "Saving…" : "Save Case Resolvers"}
+          </button>
         </div>
       </div>
 

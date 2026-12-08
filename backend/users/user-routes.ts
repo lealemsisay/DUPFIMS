@@ -18,7 +18,7 @@ import {
   getUserDetails,
   getRepresentativeDelegations,
   grantRepresentativeDelegation,
-  reassignManagedUser,
+  changeUserRoleAuthorized,
   renameManagedUser,
   resetManagedUserPassword,
   requireUserDirectoryRole,
@@ -43,12 +43,13 @@ import {
   provisionUserSchema,
 } from "./provisioning-validation";
 import {
-  provisionLeadershipAccount,
+  createPendingProvisioning,
   transferPeaceForumPresidency,
 } from "./provisioning-service";
 import { issuePasswordResetToken } from "./password-reset-service";
 import { createCsv, createWorkbook } from "../students/spreadsheet";
 import { createPdf } from "../students/pdf";
+import { prisma } from "../prisma";
 
 type UserRouterMiddleware = {
   requireSession: RequestHandler;
@@ -86,14 +87,64 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
   const router = Router();
 
   router.use(middleware.requireSession, middleware.requirePasswordChanged);
+
+  // Requirement 1: changing a user's system role is permitted ONLY to the
+  // University President and the President's Office Chairman. This route is
+  // registered before the general user-management gate and uses its own
+  // authorization so other roles (System Administrator, PF President, VP,
+  // Secretary, etc.) cannot change roles. Confirmation + reason are required.
+  router.patch(
+    "/:userId/role",
+    middleware.requireSameOrigin,
+    route(async (request, response) => {
+      const actorRoles = request.authenticatedUser?.roles ?? [];
+      const canChangeRole = actorRoles.some(
+        ({ name }) =>
+          name === "University President" || name === "President's Office Chairman",
+      );
+      if (!canChangeRole) {
+        response.status(403).json({
+          error:
+            "Only the University President or President's Office Chairman can change user roles.",
+        });
+        return;
+      }
+      const parsed = roleAssignmentSchema.safeParse(request.body);
+      if (!parsed.success) {
+        invalidRequest(response, parsed.error.issues.map(({ path }) => String(path[0] ?? "")));
+        return;
+      }
+      const user = await changeUserRoleAuthorized(
+        getActorId(request),
+        getUserId(request),
+        parsed.data,
+      );
+      response.json({ user });
+    }),
+  );
+
   router.use((request, response, next) => {
-    const mayManageUsers = request.authenticatedUser?.roles.some(
+    const roles = request.authenticatedUser?.roles ?? [];
+    const mayManageUsers = roles.some(
       ({ name, permissions }) =>
         (name === "System Administrator" ||
           name === "Peace Forum President") &&
         permissions.includes("users:manage"),
     );
-    if (!mayManageUsers) {
+    const mayCreateAccount =
+      request.method === "POST" &&
+      request.path === "/" &&
+      roles.some(
+        ({ name, permissions }) =>
+          [
+            "System Administrator",
+            "Peace Forum President",
+            "Secretary",
+            "President's Office Staff",
+            "President's Office Chairman",
+          ].includes(name) && permissions.includes("users:request"),
+      );
+    if (!(mayManageUsers || mayCreateAccount)) {
       response.status(403).json({ error: "You are not authorized to manage users." });
       return;
     }
@@ -107,7 +158,7 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
       const actorRole = await requireUserManagerRole(
         _request.authenticatedUser?.roles ?? [],
       );
-      response.json(await getManagementOptions(actorRole));
+      response.json(await getManagementOptions(actorRole, getActorId(_request)));
     }),
   );
 
@@ -126,6 +177,14 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
       const rows = await exportUsers(actorRole, parsed.data);
       const format = parsed.data.format ?? "csv";
       const stamp = new Date().toISOString().slice(0, 10);
+      await prisma.auditLog.create({
+        data: {
+          actorId: getActorId(request),
+          action: "USERS_EXPORTED",
+          entityType: "User",
+          detail: { format, rowCount: rows.length },
+        },
+      });
       if (format === "xlsx") {
         response.json({
           format,
@@ -186,20 +245,13 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
         );
         return;
       }
-      const actorRole = await requireUserManagerRole(
-        request.authenticatedUser?.roles ?? [],
-      );
-      if (actorRole !== "System Administrator") {
-        response.status(403).json({
-          error: "New accounts must be submitted as approval requests.",
-        });
-        return;
-      }
-      const user = await provisionLeadershipAccount(
+      // Policy + allowed target roles are enforced from actual PostgreSQL
+      // roles in `createPendingProvisioning`, not trusted caller role names.
+      const user = await createPendingProvisioning(
         getActorId(request),
         parsed.data,
       );
-      response.status(201).json({ user });
+      response.status(201).json({ user, request: user.request });
     }),
   );
 
@@ -350,34 +402,6 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
     }),
   );
 
-  router.patch(
-    "/:userId/role",
-    middleware.requireSameOrigin,
-    route(async (request, response) => {
-      const parsed = roleAssignmentSchema.safeParse(request.body);
-      if (!parsed.success) {
-        invalidRequest(response);
-        return;
-      }
-      const actorRole = await requireUserManagerRole(
-        request.authenticatedUser?.roles ?? [],
-      );
-      if (actorRole === "System Administrator") {
-        response.status(403).json({
-          error: "The System Administrator cannot change assigned account roles.",
-        });
-        return;
-      }
-      const user = await reassignManagedUser(
-        getActorId(request),
-        getUserId(request),
-        actorRole,
-        parsed.data,
-      );
-      response.json({ user });
-    }),
-  );
-
   router.post(
     "/:userId/reset-password",
     middleware.requireSameOrigin,
@@ -473,3 +497,4 @@ export function createUserDirectoryRouter(
   );
   return router;
 }
+

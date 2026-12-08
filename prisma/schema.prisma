@@ -9,6 +9,8 @@ datasource db {
 
 enum UserStatus {
   ACTIVE
+  PENDING_AUTHORIZATION
+  REJECTED
   INACTIVE
   SUSPENDED
   LOCKED
@@ -61,9 +63,25 @@ enum StudentSex {
 
 enum CustomFieldType {
   TEXT
+  LONG_TEXT
   NUMBER
   DATE
   SELECT
+  RADIO
+  CHECKBOXES
+  FILE_UPLOAD
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ChatMessageStatus {
+  APPROVED
+  PENDING
+  REJECTED
+  RETURNED
 }
 
 enum PublicReportStatus {
@@ -80,6 +98,9 @@ model User {
   email                           String?                          @unique
   fullName                        String
   phoneNumber                     String?
+  profilePhoto                    Bytes?
+  profilePhotoMimeType            String?
+  profilePhotoUpdatedAt           DateTime?
   passwordHash                    String
   status                          UserStatus                       @default(ACTIVE)
   mustChangePassword              Boolean                          @default(true)
@@ -116,6 +137,12 @@ model User {
   caseEvidenceUploads             CaseEvidence[]                   @relation("CaseEvidenceUploader")
   caseInvestigations              CaseInvestigator[]               @relation("CaseInvestigatorUser")
   caseAssignments                 CaseInvestigator[]               @relation("CaseInvestigatorAssigner")
+  caseResolutions                 CaseResolver[]                   @relation("CaseResolverUser")
+  caseResolverAssignments         CaseResolver[]                   @relation("CaseResolverAssigner")
+  createdConversations            Conversation[]                   @relation("ConversationCreator")
+  conversationParticipants        ConversationParticipant[]
+  chatMessages                    ChatMessage[]                    @relation("ChatMessageSender")
+  approvedChatMessages            ChatMessage[]                    @relation("ChatMessageApprover")
   createdCustomFields             RegistrationCustomField[]        @relation("CustomFieldCreatedBy")
   customFieldAnswers              CustomFieldAnswer[]
   informationHistory              InformationHistory[]             @relation("InformationHistoryActor")
@@ -130,7 +157,8 @@ model UniversityVicePresidentPosition {
   assignedUserId String?  @unique
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
-  assignedUser   User?    @relation("UniversityVicePresidentAssignment", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  assignedUser    User?                @relation("UniversityVicePresidentAssignment", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  accountRequests UserAccountRequest[]
 
   @@index([isActive])
 }
@@ -242,6 +270,7 @@ model UserAccountRequest {
   roleId               String
   campusId             String?
   organizationalUnitId String?
+  positionId           String?
   status               AccountRequestStatus     @default(PENDING_APPROVAL)
   decisionReason       String?
   approvedUserId       String?                  @unique
@@ -251,8 +280,9 @@ model UserAccountRequest {
   requester            User                     @relation("AccountRequestSubmitter", fields: [requesterId], references: [id], onDelete: Restrict)
   role                 Role                     @relation(fields: [roleId], references: [id], onDelete: Restrict)
   campus               Campus?                  @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  organizationalUnit   OrganizationalUnit?      @relation(fields: [organizationalUnitId], references: [id], onDelete: Restrict)
-  approvedUser         User?                    @relation("ApprovedAccount", fields: [approvedUserId], references: [id], onDelete: Restrict)
+  organizationalUnit   OrganizationalUnit?               @relation(fields: [organizationalUnitId], references: [id], onDelete: Restrict)
+  position             UniversityVicePresidentPosition?  @relation(fields: [positionId], references: [id], onDelete: Restrict)
+  approvedUser         User?                             @relation("ApprovedAccount", fields: [approvedUserId], references: [id], onDelete: Restrict)
   decisions            AccountRequestDecision[]
 
   @@index([requesterId, createdAt])
@@ -260,17 +290,20 @@ model UserAccountRequest {
   @@index([roleId])
   @@index([campusId])
   @@index([organizationalUnitId])
+  @@index([positionId])
 }
 
 model AccountRequestDecision {
-  id        String             @id @default(cuid())
-  requestId String
-  actorId   String
-  action    String
-  reason    String
-  createdAt DateTime           @default(now())
-  request   UserAccountRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  actor     User               @relation("AccountRequestApprover", fields: [actorId], references: [id], onDelete: Restrict)
+  id             String             @id @default(cuid())
+  requestId      String
+  actorId        String
+  action         String
+  reason         String
+  previousStatus String?
+  newStatus      String?
+  createdAt      DateTime           @default(now())
+  request        UserAccountRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  actor          User               @relation("AccountRequestApprover", fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([requestId, createdAt])
   @@index([actorId, createdAt])
@@ -340,10 +373,12 @@ model RegistrationCustomField {
   id          String              @id @default(cuid())
   name        String              @unique
   label       String
+  description String?
   type        CustomFieldType     @default(TEXT)
   options     String[]
   required    Boolean             @default(true)
   isActive    Boolean             @default(true)
+  orderNumber Int                 @default(0)
   createdById String?
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
@@ -351,6 +386,7 @@ model RegistrationCustomField {
   answers     CustomFieldAnswer[]
 
   @@index([isActive])
+  @@index([orderNumber])
 }
 
 model CustomFieldAnswer {
@@ -358,6 +394,10 @@ model CustomFieldAnswer {
   fieldId   String
   userId    String
   value     String
+  fileName  String?
+  mimeType  String?
+  size      Int?
+  data      Bytes?
   createdAt DateTime                @default(now())
   updatedAt DateTime                @updatedAt
   field     RegistrationCustomField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
@@ -396,6 +436,7 @@ model DisciplinaryCase {
   history         CaseHistory[]
   evidence        CaseEvidence[]
   investigators   CaseInvestigator[]
+  resolvers       CaseResolver[]
 
   @@index([campusId, status])
   @@index([studentId])
@@ -441,6 +482,19 @@ model CaseInvestigator {
   case         DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
   user         User             @relation("CaseInvestigatorUser", fields: [userId], references: [id], onDelete: Restrict)
   assignedBy   User?            @relation("CaseInvestigatorAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@id([caseId, userId])
+  @@index([userId])
+}
+
+model CaseResolver {
+  caseId       String
+  userId       String
+  assignedById String?
+  assignedAt   DateTime         @default(now())
+  case         DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  user         User             @relation("CaseResolverUser", fields: [userId], references: [id], onDelete: Restrict)
+  assignedBy   User?            @relation("CaseResolverAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
 
   @@id([caseId, userId])
   @@index([userId])
@@ -545,6 +599,70 @@ model Message {
   @@index([recipientId, createdAt])
   @@index([senderId, createdAt])
   @@index([campusId])
+}
+
+model Conversation {
+  id           String                    @id @default(cuid())
+  type         ConversationType          @default(DIRECT)
+  title        String?
+  createdById  String?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  createdBy    User?                     @relation("ConversationCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  participants ConversationParticipant[]
+  messages     ChatMessage[]
+
+  @@index([updatedAt])
+}
+
+model ConversationParticipant {
+  conversationId String
+  userId         String
+  joinedAt       DateTime     @default(now())
+  lastReadAt     DateTime?
+  isAdmin        Boolean      @default(false)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id             String            @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  replyToId      String?
+  status         ChatMessageStatus @default(APPROVED)
+  approvalReason String?
+  approvedById   String?
+  approvedAt     DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  conversation   Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         User              @relation("ChatMessageSender", fields: [senderId], references: [id], onDelete: Restrict)
+  approvedBy     User?             @relation("ChatMessageApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  replyTo        ChatMessage?      @relation("ChatMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        ChatMessage[]     @relation("ChatMessageReplies")
+  attachments    ChatAttachment[]
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+  @@index([status])
+}
+
+model ChatAttachment {
+  id        String      @id @default(cuid())
+  messageId String
+  fileName  String
+  mimeType  String
+  size      Int
+  data      Bytes
+  createdAt DateTime    @default(now())
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
 }
 
 model AuditLog {

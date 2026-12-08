@@ -1,6 +1,7 @@
 import { redirect, notFound } from "next/navigation";
 import { getAppSession } from "@/lib/backend-api";
 import { CasesDetail } from "@/components/cases-detail";
+import { canAccessDashboardRoute } from "@/lib/module-access";
 
 export default async function CaseDetailPage({
   params,
@@ -10,7 +11,7 @@ export default async function CaseDetailPage({
   const { caseId } = await params;
   const session = await getAppSession();
   if (!session?.user.id) redirect("/");
-  if (!session.user.permissions.includes("case:read")) notFound();
+  if (!canAccessDashboardRoute("cases", session.user.permissions)) notFound();
 
   const canManage = session.user.permissions.includes("case:manage");
 

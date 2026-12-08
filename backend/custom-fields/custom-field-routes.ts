@@ -2,6 +2,8 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { ZodError } from "zod";
 import {
   createCustomField,
+  deleteCustomField,
+  getMyCustomFieldFile,
   getMyCustomFields,
   listCustomFields,
   saveCustomFieldAnswers,
@@ -93,10 +95,43 @@ export function createCustomFieldRouter({
     }),
   );
 
+  router.delete(
+    "/:fieldId",
+    requireSameOrigin,
+    requireManager,
+    run(async (request, response) => {
+      response.json({
+        ...(await deleteCustomField(
+          request.authenticatedUser!.id,
+          paramValue(request.params.fieldId),
+        )),
+      });
+    }),
+  );
+
   router.get(
     "/me",
     run(async (request, response) => {
+      response.setHeader("Cache-Control", "private, no-store");
       response.json({ fields: await getMyCustomFields(request.authenticatedUser!.id) });
+    }),
+  );
+
+  router.get(
+    "/me/answers/:fieldId/file",
+    run(async (request, response) => {
+      const file = await getMyCustomFieldFile(
+        request.authenticatedUser!.id,
+        paramValue(request.params.fieldId),
+      );
+      response.setHeader("Content-Type", file.mimeType);
+      response.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${file.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}"`,
+      );
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.send(file.data);
     }),
   );
 

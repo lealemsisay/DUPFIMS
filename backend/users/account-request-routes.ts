@@ -9,7 +9,8 @@ import {
   AccountRequestRepositoryError,
 } from "./account-request-repository";
 import {
-  getAccountRequestActor,
+
+  resolveAccountRequestActor,
   AccountRequestServiceError,
   decideRequest,
   getRequestForActor,
@@ -73,8 +74,14 @@ function getActorId(request: Request) {
   return actorId;
 }
 
-function getActor(request: Request) {
-  return getAccountRequestActor(request.authenticatedUser?.roles ?? []);
+function getActorIdForRole(request: Request) {
+  return getActorId(request);
+}
+
+// Role + permission authorization is loaded from PostgreSQL inside
+// `resolveAccountRequestActor`, never trusted from the request.
+async function getActor(request: Request) {
+  return resolveAccountRequestActor(getActorIdForRole(request));
 }
 
 function getRequestId(request: Request) {
@@ -98,6 +105,7 @@ function invalidInputFields(
     roleId: "User role",
     campusId: "Campus assignment",
     organizationalUnitId: "Organizational unit",
+    positionId: "University Vice President position",
   };
   const invalidFields = [
     ...new Set(fields.map((field) => labels[field]).filter(Boolean)),
@@ -118,21 +126,21 @@ export function createAccountRequestRouter(
   router.get(
     "/options",
     run(async (request, response) => {
-      if (!getActor(request).canRequest) {
+      if (!(await getActor(request)).canRequest) {
         response.status(403).json({
           error: "You are not authorized to request user accounts.",
         });
         return;
       }
       response.setHeader("Cache-Control", "private, no-store");
-      response.json(await getRequestFormOptions());
+      response.json(await getRequestFormOptions(getActorId(request)));
     }),
   );
 
   router.get(
     "/",
     run(async (request, response) => {
-      const actor = getActor(request);
+      const actor = await getActor(request);
       if (!actor.canRequest && !actor.canApprove) {
         response.status(403).json({
           error: "You are not authorized to view account requests.",
@@ -159,7 +167,7 @@ export function createAccountRequestRouter(
     "/",
     middleware.requireSameOrigin,
     run(async (request, response) => {
-      const actor = getActor(request);
+      const actor = await getActor(request);
       if (!actor.canRequest) {
         response.status(403).json({
           error: "Only authorized Peace Forum leadership can submit account requests.",
@@ -186,7 +194,7 @@ export function createAccountRequestRouter(
   router.get(
     "/:requestId",
     run(async (request, response) => {
-      const actor = getActor(request);
+      const actor = await getActor(request);
       if (!actor.canRequest && !actor.canApprove) {
         response.status(403).json({
           error: "You are not authorized to view account requests.",
@@ -208,7 +216,7 @@ export function createAccountRequestRouter(
     "/:requestId",
     middleware.requireSameOrigin,
     run(async (request, response) => {
-      const actor = getActor(request);
+      const actor = await getActor(request);
       if (!actor.canRequest) {
         response.status(403).json({
           error: "You are not authorized to update account requests.",
@@ -238,7 +246,7 @@ export function createAccountRequestRouter(
     "/:requestId/decision",
     middleware.requireSameOrigin,
     run(async (request, response) => {
-      const actor = getActor(request);
+      const actor = await getActor(request);
       const parsed = accountRequestDecisionSchema.safeParse(request.body);
       if (!parsed.success) {
         response.status(400).json({
@@ -259,3 +267,7 @@ export function createAccountRequestRouter(
 
   return router;
 }
+
+
+
+

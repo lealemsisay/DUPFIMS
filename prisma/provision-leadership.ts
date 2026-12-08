@@ -3,6 +3,7 @@ import { config } from "dotenv";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { exclusiveRoleNames } from "../backend/users/assignable-roles";
+import { bootstrapFirstChairman } from "../backend/users/provisioning-service";
 import { hashPassword } from "../src/lib/password";
 
 config({ path: resolve(process.cwd(), ".env"), override: true });
@@ -263,6 +264,27 @@ async function provisionPresidentSuccession(
 }
 
 async function main() {
+  const chairmanCredential = readCredential(
+    "INITIAL_PRESIDENTS_OFFICE_CHAIRMAN",
+    "President's Office Chairman",
+  );
+  if (chairmanCredential) {
+    const existingActiveChairman = await prisma.user.findFirst({
+      where: {
+        status: "ACTIVE",
+        roles: { some: { role: { name: "President's Office Chairman" } } },
+      },
+      select: { id: true, username: true },
+    });
+    if (!existingActiveChairman) {
+      await bootstrapFirstChairman(null, chairmanCredential);
+    } else if (existingActiveChairman.username !== chairmanCredential.username) {
+      throw new Error(
+        "An active President's Office Chairman already exists under a different username.",
+      );
+    }
+  }
+
   const accounts = leadershipRoles.map(({ roleName, prefix, label }) => ({
     roleName,
     credential: readCredential(prefix, label),

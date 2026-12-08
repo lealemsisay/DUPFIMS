@@ -6,6 +6,8 @@ import {
   getCase,
   getCaseEvidence,
   listCases,
+  listCaseOptions,
+  lookupInvestigators,
   lookupStudents,
   updateCase,
 } from "./case-service";
@@ -83,10 +85,26 @@ export function createCaseRouter({
   }
 
   router.get(
+    "/options",
+    run(async (request, response) => {
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(await listCaseOptions(request.authenticatedUser!.id));
+    }),
+  );
+
+  router.get(
     "/student-lookup",
     run(async (request, response) => {
       const { query } = studentLookupSchema.parse({ query: (request.query?.query as string | undefined)?.trim() ?? "" });
       response.json({ students: await lookupStudents(request.authenticatedUser!.id, query) });
+    }),
+  );
+
+  router.get(
+    "/investigator-lookup",
+    run(async (request, response) => {
+      const { query } = studentLookupSchema.parse({ query: (request.query?.query as string | undefined)?.trim() ?? "" });
+      response.json({ users: await lookupInvestigators(request.authenticatedUser!.id, query) });
     }),
   );
 

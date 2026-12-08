@@ -50,6 +50,9 @@ export const userExportQuerySchema = userListQuerySchema.extend({
 
 export const roleAssignmentSchema = z.object({
   roleId: z.string().min(1).max(64),
+  // Requirement 1: every role change needs explicit confirmation + a reason.
+  confirm: z.literal(true),
+  reason: z.string().trim().min(1).max(1000),
 });
 
 export const accountStatusSchema = z.object({

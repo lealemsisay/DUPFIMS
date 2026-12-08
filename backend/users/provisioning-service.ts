@@ -2,11 +2,17 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { hashPassword } from "../../src/lib/password";
 import {
+  allowedTargetRoleNamesForActor,
   exclusiveRoleNames,
-  systemAdministratorProvisionableRoleNames,
+  organizationalUnitRoleNames,
   universityLeadershipRoleNames,
   universityWideCampusRoleNames,
 } from "./assignable-roles";
+import {
+  AccountRequestRepositoryError,
+  createAccountRequest,
+  decideAccountRequest,
+} from "./account-request-repository";
 import type { z } from "zod";
 import type {
   provisionUserSchema,
@@ -27,11 +33,9 @@ export class ProvisioningError extends Error {
   }
 }
 
-const provisionableRoleNames = new Set<string>(
-  systemAdministratorProvisionableRoleNames,
-);
 const exclusiveRoles = new Set<string>(exclusiveRoleNames);
 const universityWideCampusRoles = new Set<string>(universityWideCampusRoleNames);
+const organizationalUnitRoles = new Set<string>(organizationalUnitRoleNames);
 
 const positionSelect = {
   id: true,
@@ -475,18 +479,59 @@ export async function setPositionStatus(
   });
 }
 
-export async function provisionLeadershipAccount(
+export type PendingProvisioningInput = z.infer<typeof provisionUserSchema> & {
+  organizationalUnitId?: string | null;
+};
+
+export async function createPendingProvisioning(
   actorId: string,
-  input: z.infer<typeof provisionUserSchema>,
+  input: PendingProvisioningInput,
 ) {
+  const actor = await prisma.user.findUnique({
+    where: { id: actorId },
+    select: {
+      status: true,
+      roles: {
+        select: {
+          role: {
+            select: {
+              name: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!actor || actor.status !== "ACTIVE") {
+    throw new ProvisioningError("Authentication is required.", 401);
+  }
+  const actorRoles = actor.roles.map(({ role }) => ({
+    name: role.name,
+    permissions: role.permissions.map(({ permission }) => permission.key),
+  }));
+  const allowedTargetRoles = allowedTargetRoleNamesForActor(actorRoles);
+  if (allowedTargetRoles.size === 0) {
+    throw new ProvisioningError(
+      "You are not authorized to create pending accounts.",
+      403,
+    );
+  }
+
   const role = await prisma.role.findUnique({
     where: { id: input.roleId },
     select: { id: true, name: true },
   });
-  if (!role || !provisionableRoleNames.has(role.name)) {
+  if (!role || role.name === "System Administrator") {
     throw new ProvisioningError(
-      "The selected role cannot be provisioned by the System Administrator.",
+      "The selected role cannot be provisioned.",
       400,
+    );
+  }
+  if (!allowedTargetRoles.has(role.name)) {
+    throw new ProvisioningError(
+      "Your role is not authorized to create pending accounts for the selected role.",
+      403,
     );
   }
 
@@ -500,178 +545,285 @@ export async function provisionLeadershipAccount(
     );
   }
 
+  const organizationalUnitId = input.organizationalUnitId ?? null;
+  const requiresUnit = organizationalUnitRoles.has(role.name);
+  if (requiresUnit !== Boolean(organizationalUnitId)) {
+    throw new ProvisioningError(
+      requiresUnit
+        ? "Select the organizational unit that matches the requested role."
+        : "This role cannot be assigned to an organizational unit.",
+      400,
+    );
+  }
+  if (organizationalUnitId) {
+    const unit = await prisma.organizationalUnit.findUnique({
+      where: { id: organizationalUnitId },
+      select: { name: true },
+    });
+    if (!unit || unit.name !== role.name) {
+      throw new ProvisioningError(
+        "The organizational unit does not match the requested role.",
+        400,
+      );
+    }
+  }
+
+  if (universityWideCampusRoles.has(role.name) && input.campusId) {
+    throw new ProvisioningError(
+      "This role serves all campuses and cannot be assigned to a single campus.",
+      400,
+    );
+  }
+  if (requiresUnit && !input.campusId) {
+    throw new ProvisioningError(
+      "A campus is required for organizational unit accounts.",
+      400,
+    );
+  }
+  if (
+    input.campusId &&
+    !(await prisma.campus.findFirst({
+      where: { id: input.campusId, isActive: true },
+      select: { id: true },
+    }))
+  ) {
+    throw new ProvisioningError(
+      "The selected campus does not exist or is inactive.",
+      400,
+    );
+  }
+
+  if (requiresPosition) {
+    const president = await prisma.user.findFirst({
+      where: {
+        status: "ACTIVE",
+        roles: { some: { role: { name: "Peace Forum President" } } },
+      },
+      select: { id: true },
+    });
+    if (!president) {
+      throw new ProvisioningError(
+        "Provision the Peace Forum President account before creating University Vice President accounts.",
+        409,
+      );
+    }
+    const position = await prisma.universityVicePresidentPosition.findUnique({
+      where: { id: input.positionId! },
+      select: { id: true, isActive: true, assignedUserId: true },
+    });
+    if (!position) {
+      throw new ProvisioningError(
+        "University Vice President position not found.",
+        404,
+      );
+    }
+    if (!position.isActive) {
+      throw new ProvisioningError(
+        "Deactivated positions cannot be assigned. Activate the position first.",
+        409,
+      );
+    }
+    if (position.assignedUserId) {
+      throw new ProvisioningError(
+        "This position is already assigned to another University Vice President account.",
+        409,
+      );
+    }
+  }
+
+  if (exclusiveRoles.has(role.name)) {
+    const incumbent = await prisma.userRole.findFirst({
+      where: { roleId: role.id },
+      select: { user: { select: { username: true } } },
+    });
+    if (incumbent) {
+      throw new ProvisioningError(
+        role.name === "Peace Forum President"
+          ? `The Peace Forum President role is already assigned to @${incumbent.user.username}. Use the documented succession procedure for replacement.`
+          : `The ${role.name} role is already assigned to @${incumbent.user.username}.`,
+        409,
+      );
+    }
+  }
+
+  try {
+    const request = await createAccountRequest(actorId, {
+      username: input.username,
+      email: input.email,
+      fullName: input.fullName,
+      phoneNumber: input.phoneNumber,
+      passwordHash: await hashPassword(input.password),
+      roleId: role.id,
+      campusId: input.campusId,
+      organizationalUnitId,
+      positionId: input.positionId ?? null,
+    });
+
+    return {
+      id: request.approvedUser!.id,
+      username: request.username,
+      email: request.email,
+      fullName: request.fullName,
+      phoneNumber: request.phoneNumber,
+      status: request.approvedUser!.status,
+      mustChangePassword: true,
+      createdAt: request.createdAt,
+      roles: [] as Array<{ role: { id: string; name: string } }>,
+      campuses: [] as Array<{ campus: { id: string; name: string; code: string } }>,
+      universityVicePresidentPosition: null as {
+        id: string;
+        title: string;
+        isActive: boolean;
+      } | null,
+      requestId: request.id,
+      approvedUserId: request.approvedUser!.id,
+      request,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountRequestRepositoryError) {
+      throw new ProvisioningError(error.message, error.status);
+    }
+    throw error;
+  }
+}
+
+export async function approveProvisioning(
+  requestId: string,
+  actorId: string,
+  reason = "Approved by President's Office Chairman.",
+) {
+  try {
+    return await decideAccountRequest(requestId, actorId, "APPROVED", reason);
+  } catch (error: unknown) {
+    if (error instanceof AccountRequestRepositoryError) {
+      throw new ProvisioningError(error.message, error.status);
+    }
+    throw error;
+  }
+}
+
+export async function provisionLeadershipAccount(
+  actorId: string,
+  input: z.infer<typeof provisionUserSchema>,
+) {
+  return createPendingProvisioning(actorId, input);
+}
+
+export async function bootstrapFirstChairman(
+  actorId: string | null,
+  input: {
+    fullName: string;
+    username: string;
+    email: string;
+    phoneNumber?: string | null;
+    password: string;
+  },
+) {
+  const normalizedUsername = input.username.trim().toLocaleLowerCase("en-US");
+  const normalizedEmail = input.email.trim().toLocaleLowerCase("en-US");
+  const passwordHash = await hashPassword(input.password);
+
   return prisma
     .$transaction(
       async (transaction) => {
-        const [existingUser, existingPendingRequest] = await Promise.all([
-          transaction.user.findFirst({
-            where: {
-              OR: [
-                { username: { equals: input.username, mode: "insensitive" } },
-                { email: { equals: input.email, mode: "insensitive" } },
-              ],
-            },
-            select: { id: true },
-          }),
-          transaction.userAccountRequest.findFirst({
-            where: {
-              status: "PENDING_APPROVAL",
-              OR: [
-                { username: { equals: input.username, mode: "insensitive" } },
-                { email: { equals: input.email, mode: "insensitive" } },
-              ],
-            },
-            select: { id: true },
-          }),
-        ]);
-        if (existingUser || existingPendingRequest) {
+        const chairmanRole = await transaction.role.findUnique({
+          where: { name: "President's Office Chairman" },
+          select: { id: true },
+        });
+        if (!chairmanRole) {
           throw new ProvisioningError(
-            "That username or email address is already in use or pending approval. Existing accounts were not changed.",
+            "The President's Office Chairman role has not been seeded.",
             409,
           );
         }
 
-        if (universityWideCampusRoles.has(role.name) && input.campusId) {
-          throw new ProvisioningError(
-            "This role serves all campuses and cannot be assigned to a single campus.",
-            400,
-          );
-        }
-        if (input.campusId) {
-          const campus = await transaction.campus.findFirst({
-            where: { id: input.campusId, isActive: true },
-            select: { id: true },
-          });
-          if (!campus) {
-            throw new ProvisioningError(
-              "The selected campus does not exist or is inactive.",
-              400,
-            );
-          }
-        }
-
-        let assignedPositionId: string | null = null;
-        let assignedPositionTitle: string | null = null;
-        if (requiresPosition) {
-          const president = await transaction.user.findFirst({
-            where: {
-              status: "ACTIVE",
-              roles: { some: { role: { name: "Peace Forum President" } } },
-            },
-            select: { id: true },
-          });
-          if (!president) {
-            throw new ProvisioningError(
-              "Provision the Peace Forum President account before creating University Vice President accounts.",
-              409,
-            );
-          }
-
-          const position = await transaction.universityVicePresidentPosition.findUnique({
-            where: { id: input.positionId! },
-            select: { id: true, title: true, isActive: true, assignedUserId: true },
-          });
-          if (!position) {
-            throw new ProvisioningError(
-              "University Vice President position not found.",
-              404,
-            );
-          }
-          if (!position.isActive) {
-            throw new ProvisioningError(
-              "Deactivated positions cannot be assigned. Activate the position first.",
-              409,
-            );
-          }
-          if (position.assignedUserId) {
-            throw new ProvisioningError(
-              "This position is already assigned to another University Vice President account.",
-              409,
-            );
-          }
-          assignedPositionId = position.id;
-          assignedPositionTitle = position.title;
-        }
-
-        if (exclusiveRoles.has(role.name)) {
-          const incumbent = await transaction.userRole.findFirst({
-            where: { roleId: role.id },
-            select: { user: { select: { username: true } } },
-          });
-          if (incumbent) {
-            throw new ProvisioningError(
-              role.name === "Peace Forum President"
-                ? `The Peace Forum President role is already assigned to @${incumbent.user.username}. Use the documented succession procedure for replacement.`
-                : `The ${role.name} role is already assigned to @${incumbent.user.username}.`,
-              409,
-            );
-          }
-        }
-
-        const user = await transaction.user.create({
-          data: {
-            username: input.username,
-            email: input.email,
-            fullName: input.fullName,
-            phoneNumber: input.phoneNumber,
-            passwordHash: await hashPassword(input.password),
+        const activeChairman = await transaction.user.findFirst({
+          where: {
             status: "ACTIVE",
-            mustChangePassword: true,
-            roles: {
-              create: {
-                roleId: role.id,
-                ...(exclusiveRoles.has(role.name) ? { exclusiveKey: role.id } : {}),
-              },
-            },
-            ...(input.campusId
-              ? {
-                  campuses: {
-                    create: { campusId: input.campusId, isPrimary: true },
-                  },
-                }
-              : {}),
+            roles: { some: { roleId: chairmanRole.id } },
           },
           select: { id: true, username: true },
         });
+        if (activeChairman) {
+          throw new ProvisioningError(
+            `An active President's Office Chairman (@${activeChairman.username}) already exists.`,
+            409,
+          );
+        }
 
-        if (assignedPositionId) {
-          await transaction.universityVicePresidentPosition.update({
-            where: { id: assignedPositionId },
-            data: { assignedUserId: user.id },
+        const [existingUser, existingRequest, dormantIncumbent] =
+          await Promise.all([
+            transaction.user.findFirst({
+              where: {
+                OR: [
+                  { username: { equals: normalizedUsername, mode: "insensitive" } },
+                  { email: { equals: normalizedEmail, mode: "insensitive" } },
+                ],
+              },
+              select: { id: true },
+            }),
+            transaction.userAccountRequest.findFirst({
+              where: {
+                status: { in: ["PENDING_APPROVAL", "RETURNED_FOR_CORRECTION"] },
+                OR: [
+                  { username: { equals: normalizedUsername, mode: "insensitive" } },
+                  { email: { equals: normalizedEmail, mode: "insensitive" } },
+                ],
+              },
+              select: { id: true },
+            }),
+            transaction.userRole.findFirst({
+              where: { roleId: chairmanRole.id },
+              select: { userId: true, user: { select: { username: true, status: true } } },
+            }),
+          ]);
+        if (existingUser || existingRequest) {
+          throw new ProvisioningError(
+            "That username or email address is already in use or pending approval.",
+            409,
+          );
+        }
+
+        if (dormantIncumbent && dormantIncumbent.user.status !== "ACTIVE") {
+          await transaction.userRole.delete({
+            where: {
+              userId_roleId: {
+                userId: dormantIncumbent.userId,
+                roleId: chairmanRole.id,
+              },
+            },
           });
           await transaction.auditLog.create({
             data: {
               actorId,
-              action: "POSITION_ASSIGNED",
-              entityType: "UniversityVicePresidentPosition",
-              entityId: assignedPositionId,
+              action: "CHAIRMAN_ROLE_RELEASED_ON_BOOTSTRAP",
+              entityType: "User",
+              entityId: dormantIncumbent.userId,
               detail: {
-                assignedUserId: user.id,
-                assignedUsername: user.username,
-                assignedDuring: "INITIAL_LEADERSHIP_ACCOUNT_PROVISIONED",
+                username: dormantIncumbent.user.username,
+                previousStatus: dormantIncumbent.user.status,
               },
             },
           });
         }
 
-        await transaction.auditLog.create({
+        const now = new Date();
+        const user = await transaction.user.create({
           data: {
-            actorId,
-            action: "INITIAL_LEADERSHIP_ACCOUNT_PROVISIONED",
-            entityType: "User",
-            entityId: user.id,
-            detail: {
-              username: user.username,
-              role: role.name,
-              positionId: assignedPositionId,
-              positionTitle: assignedPositionTitle,
-              campusId: input.campusId ?? null,
+            username: normalizedUsername,
+            email: normalizedEmail,
+            fullName: input.fullName.trim(),
+            phoneNumber: input.phoneNumber?.trim() || null,
+            passwordHash,
+            status: "ACTIVE",
+            mustChangePassword: true,
+            roles: {
+              create: {
+                roleId: chairmanRole.id,
+                exclusiveKey: chairmanRole.id,
+              },
             },
           },
-        });
-
-        return transaction.user.findUniqueOrThrow({
-          where: { id: user.id },
           select: {
             id: true,
             username: true,
@@ -690,6 +842,38 @@ export async function provisionLeadershipAccount(
             },
           },
         });
+
+        await transaction.auditLog.createMany({
+          data: [
+            {
+              actorId,
+              action: "CHAIRMAN_BOOTSTRAPPED",
+              entityType: "User",
+              entityId: user.id,
+              detail: {
+                username: user.username,
+                role: "President's Office Chairman",
+                newStatus: "ACTIVE",
+                timestamp: now.toISOString(),
+              },
+            },
+            {
+              actorId,
+              action: "USER_ACTIVATED",
+              entityType: "User",
+              entityId: user.id,
+              detail: {
+                status: "ACTIVE",
+                previousStatus: null,
+                newStatus: "ACTIVE",
+                reason: "Bootstrap first active President's Office Chairman.",
+                timestamp: now.toISOString(),
+              },
+            },
+          ],
+        });
+
+        return user;
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     )
@@ -699,7 +883,7 @@ export async function provisionLeadershipAccount(
         error.code === "P2002"
       ) {
         throw new ProvisioningError(
-          "That username or email address is already in use.",
+          "That username, email, or exclusive President's Office Chairman seat is already assigned.",
           409,
         );
       }

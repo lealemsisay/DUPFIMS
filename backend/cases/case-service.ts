@@ -18,6 +18,21 @@ import type {
 
 const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024;
 
+export const caseResolverRoleNames = [
+  "Peace Forum President",
+  "Peace Forum Vice President",
+  "Secretary",
+  "President's Office Staff",
+  "President's Office Chairman",
+  "President's Representative",
+  "Peace Values Education",
+  "Women Affairs",
+  "Media and Communication",
+  "Rapid Response and Early Warning",
+  "Command Post",
+  "Campus Police",
+] as const;
+
 const activeStatuses: DisciplinaryCaseStatus[] = [
   DisciplinaryCaseStatus.REGISTERED,
   DisciplinaryCaseStatus.UNDER_REVIEW,
@@ -64,6 +79,13 @@ const caseDetailInclude = {
       assignedBy: { select: { id: true, fullName: true } },
     },
     orderBy: { assignedAt: "desc" as const },
+  },
+  resolvers: {
+    include: {
+      user: { select: { id: true, fullName: true, username: true } },
+      assignedBy: { select: { id: true, fullName: true } },
+    },
+    orderBy: { assignedAt: "asc" as const },
   },
   history: {
     include: { actor: { select: { id: true, fullName: true } } },
@@ -132,6 +154,12 @@ function serializeCaseDetail(record: CaseDetailRecord) {
       uploadedBy: item.uploadedBy,
     })),
     investigators: record.investigators.map((item) => ({
+      userId: item.userId,
+      assignedAt: item.assignedAt.toISOString(),
+      user: item.user,
+      assignedBy: item.assignedBy,
+    })),
+    resolvers: record.resolvers.map((item) => ({
       userId: item.userId,
       assignedAt: item.assignedAt.toISOString(),
       user: item.user,
@@ -261,6 +289,113 @@ async function findCaseStudent(actor: CaseActor, reference: string) {
   return matches[0]!;
 }
 
+type ResolverCandidate = {
+  id: string;
+  fullName: string;
+  username: string;
+  roles: string[];
+  campusIds: string[] | null;
+  hasPhoto: boolean;
+};
+
+async function listResolverCandidates(actor: CaseActor): Promise<ResolverCandidate[]> {
+  const users = await prisma.user.findMany({
+    where: {
+      status: "ACTIVE",
+      roles: {
+        some: { role: { name: { in: [...caseResolverRoleNames] } } },
+      },
+    },
+    select: {
+      id: true,
+      fullName: true,
+      username: true,
+      profilePhotoUpdatedAt: true,
+      campuses: { select: { campusId: true } },
+      roles: {
+        select: {
+          role: {
+            select: {
+              name: true,
+              isGlobal: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: [{ fullName: "asc" }, { id: "asc" }],
+  });
+
+  return users
+    .filter((user) => {
+      const permissions = new Set(
+        user.roles.flatMap(({ role }) =>
+          role.permissions.map(({ permission }) => permission.key),
+        ),
+      );
+      if (!permissions.has("case:read") && !permissions.has("case:manage")) return false;
+      const isGlobal = user.roles.some(({ role }) => role.isGlobal);
+      const campusIds = isGlobal ? null : user.campuses.map(({ campusId }) => campusId);
+      if (actor.campusIds === null) return true;
+      if (campusIds === null) return true;
+      return campusIds.some((campusId) => actor.campusIds!.includes(campusId));
+    })
+    .map((user) => {
+      const isGlobal = user.roles.some(({ role }) => role.isGlobal);
+      return {
+        id: user.id,
+        fullName: user.fullName,
+        username: user.username,
+        roles: user.roles.map(({ role }) => role.name),
+        campusIds: isGlobal ? null : user.campuses.map(({ campusId }) => campusId),
+        hasPhoto: Boolean(user.profilePhotoUpdatedAt),
+      };
+    });
+}
+
+export async function listCaseOptions(actorId: string) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  const [campuses, resolvers] = await Promise.all([
+    prisma.campus.findMany({
+      where: {
+        isActive: true,
+        ...(actor.campusIds === null ? {} : { id: { in: actor.campusIds } }),
+      },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: "asc" },
+    }),
+    listResolverCandidates(actor),
+  ]);
+  return { campuses, resolvers };
+}
+
+async function validateResolvers(actor: CaseActor, userIds: string[], campusId: string) {
+  const uniqueIds = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return uniqueIds;
+  const candidates = await listResolverCandidates(actor);
+  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  for (const userId of uniqueIds) {
+    const candidate = byId.get(userId);
+    if (!candidate) {
+      throw new CaseModuleError(
+        "One or more selected case resolvers are not eligible to handle cases.",
+        400,
+        "INVALID_RESOLVER",
+      );
+    }
+    if (candidate.campusIds !== null && !candidate.campusIds.includes(campusId)) {
+      throw new CaseModuleError(
+        "Selected case resolvers must be authorized for this campus.",
+        403,
+        "INVALID_RESOLVER",
+      );
+    }
+  }
+  return uniqueIds;
+}
+
 async function validateInvestigators(actor: CaseActor, userIds: string[], campusId: string) {
   const uniqueIds = [...new Set(userIds.map((id) => id.trim()))];
   if (uniqueIds.length === 0) return uniqueIds;
@@ -309,8 +444,26 @@ async function findAccessibleCase(
   return { actor, record };
 }
 
-export async function lookupStudents(actorId: string, query: string) {
+// Investigator candidates use the same eligibility rules as case resolvers
+// (case:read/case:manage + campus scope) instead of the account-management API,
+// which is restricted to account managers.
+export async function lookupInvestigators(actorId: string, query: string) {
   const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  const value = query.trim().toLowerCase();
+  const candidates = await listResolverCandidates(actor);
+  return candidates
+    .filter(
+      (candidate) =>
+        !value ||
+        candidate.fullName.toLowerCase().includes(value) ||
+        candidate.username.toLowerCase().includes(value),
+    )
+    .slice(0, 10)
+    .map(({ id, fullName, username }) => ({ id, fullName, username }));
+}
+
+export async function lookupStudents(actorId: string, query: string) {  const actor = await getCaseActor(actorId);
   requireCasePermission(actor, "case:manage");
   const value = query.trim();
   const students = await prisma.student.findMany({
@@ -461,8 +614,25 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
       "CAMPUS_ACCESS_DENIED",
     );
   }
+  if (input.campusId && input.campusId !== student.campusId) {
+    throw new CaseModuleError(
+      "The selected campus does not match the student's campus.",
+      400,
+      "CAMPUS_MISMATCH",
+    );
+  }
+  const resolverIds = await validateResolvers(actor, input.resolverIds, student.campusId);
   const evidence = input.evidence.map(decodeEvidence);
   const caseNumber = await generateCaseNumber();
+  const resolverNames = resolverIds.length
+    ? (
+        await prisma.user.findMany({
+          where: { id: { in: resolverIds } },
+          select: { fullName: true },
+          orderBy: { fullName: "asc" },
+        })
+      ).map(({ fullName }) => fullName)
+    : [];
   const detail = {
     caseNumber,
     studentId: student.studentId,
@@ -483,7 +653,8 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
         notes: optional(input.notes),
         location: input.location.trim(),
         incidentDate: input.incidentDate,
-        reportedBy: input.reportedBy.trim(),
+        reportedBy:
+          optional(input.reportedBy) ?? resolverNames[0] ?? "Case Resolver",
         reportedByPhone: optional(input.reportedByPhone),
         createdById: actor.id,
         updatedById: actor.id,
@@ -491,13 +662,19 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
       select: { id: true },
     });
 
+    for (const userId of resolverIds) {
+      await tx.caseResolver.create({
+        data: { caseId: created.id, userId, assignedById: actor.id },
+      });
+    }
+
     await recordHistory(tx, {
       caseId: created.id,
       campusId: student.campusId,
       caseNumber,
       actorId: actor.id,
       action: "CASE_REGISTERED",
-      detail,
+      detail: resolverIds.length ? { ...detail, resolverIds } : detail,
     });
 
     for (const file of evidence) {
@@ -545,6 +722,7 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
     "findings",
     "decision",
     "investigatorIds",
+    "resolverIds",
     "evidence",
   ] as const;
   if (!effectiveKeys.some((key) => input[key] !== undefined)) {
@@ -553,6 +731,9 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
 
   const investigatorIds = input.investigatorIds
     ? await validateInvestigators(actor, input.investigatorIds, record.campusId)
+    : undefined;
+  const resolverIds = input.resolverIds
+    ? await validateResolvers(actor, input.resolverIds, record.campusId)
     : undefined;
   const evidence = input.evidence?.map(decodeEvidence) ?? [];
 
@@ -576,7 +757,7 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
   if (input.location !== undefined) change("location", input.location.trim(), record.location);
   if (input.notes !== undefined) change("notes", optional(input.notes), record.notes);
   if (input.reportedBy !== undefined) {
-    change("reportedBy", input.reportedBy.trim(), record.reportedBy);
+    change("reportedBy", optional(input.reportedBy) ?? "Case Resolver", record.reportedBy);
   }
   if (input.reportedByPhone !== undefined) {
     change("reportedByPhone", optional(input.reportedByPhone), record.reportedByPhone);
@@ -687,6 +868,26 @@ export async function updateCase(actorId: string, caseId: string, input: UpdateC
       await tx.disciplinaryCase.update({
         where: { id: record.id },
         data: { assignedAt },
+      });
+    }
+    if (resolverIds) {
+      await tx.caseResolver.deleteMany({ where: { caseId: record.id } });
+      for (const userId of resolverIds) {
+        await tx.caseResolver.create({
+          data: {
+            caseId: record.id,
+            userId,
+            assignedById: actor.id,
+          },
+        });
+      }
+      await recordHistory(tx, {
+        caseId: record.id,
+        campusId: record.campusId,
+        caseNumber: record.caseNumber,
+        actorId: actor.id,
+        action: "CASE_RESOLVERS_ASSIGNED",
+        detail: { resolverIds },
       });
     }
     if (Object.keys(before).length > 0) {

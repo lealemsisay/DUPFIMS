@@ -82,6 +82,17 @@ type StudentLookupResult = {
 
 type CampusOption = { id: string; name: string; code: string };
 
+type ResolverOption = {
+  id: string;
+  fullName: string;
+  username: string;
+  roles: string[];
+  campusIds: string[] | null;
+  hasPhoto: boolean;
+};
+
+type CaseOptions = { campuses: CampusOption[]; resolvers: ResolverOption[] };
+
 type SortKey = "incidentDate" | "caseNumber" | "fullName" | "studentId" | "status" | "createdAt";
 type SortDir = "asc" | "desc";
 
@@ -763,8 +774,9 @@ function RegisterCaseForm({
   const [description, setDescription] = useState("");
   const [incidentDate, setIncidentDate] = useState("");
   const [location, setLocation] = useState("");
-  const [reportedBy, setReportedBy] = useState("");
-  const [reportedByPhone, setReportedByPhone] = useState("");
+  const [campusId, setCampusId] = useState("");
+  const [options, setOptions] = useState<CaseOptions>({ campuses: [], resolvers: [] });
+  const [resolverSlots, setResolverSlots] = useState<string[]>([""]);
   const [notes, setNotes] = useState("");
   const [evidenceFiles, setEvidenceFiles] = useState<EvidenceFile[]>([]);
 
@@ -773,6 +785,37 @@ function RegisterCaseForm({
   const [formError, setFormError] = useState<string>();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    apiJson<CaseOptions>("/api/cases/options")
+      .then((data) => setOptions({ campuses: data.campuses ?? [], resolvers: data.resolvers ?? [] }))
+      .catch(() => {
+        /* options may be unavailable until the account has case management access */
+      });
+  }, []);
+
+  const availableResolvers = options.resolvers.filter(
+    (resolver) =>
+      !campusId ||
+      resolver.campusIds === null ||
+      resolver.campusIds.includes(campusId),
+  );
+
+  function setResolverAt(index: number, userId: string) {
+    setResolverSlots((current) =>
+      current.map((value, position) => (position === index ? userId : value)),
+    );
+  }
+
+  function addResolverSlot() {
+    setResolverSlots((current) => [...current, ""]);
+  }
+
+  function removeResolverSlot(index: number) {
+    setResolverSlots((current) =>
+      current.length === 1 ? [""] : current.filter((_, position) => position !== index),
+    );
+  }
 
   // ── Student lookup debounce ──
   useEffect(() => {
@@ -839,6 +882,12 @@ function RegisterCaseForm({
       return;
     }
 
+    const resolverIds = [...new Set(resolverSlots.filter(Boolean))];
+    if (!campusId) {
+      setFormError("Select the campus where the case will be handled.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       await apiJson("/api/cases", {
@@ -846,12 +895,12 @@ function RegisterCaseForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           studentId: selectedStudent.studentId,
+          campusId,
           caseType: caseType.trim() || "General",
           description: description.trim(),
           incidentDate,
           location: location.trim(),
-          reportedBy: reportedBy.trim(),
-          reportedByPhone: reportedByPhone.trim() || undefined,
+          resolverIds,
           notes: notes.trim() || undefined,
           evidence: evidenceFiles.map((f) => ({
             fileName: f.fileName,
@@ -986,13 +1035,88 @@ function RegisterCaseForm({
       {/* ── Form fields row 1 ── */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
         <div>
+          <label style={labelStyle}>Campus <span style={{ color: "#c0392b" }}>*</span></label>
+          <select
+            value={campusId}
+            onChange={(e) => setCampusId(e.target.value)}
+            required
+            style={fieldStyle}
+          >
+            <option value="">Select a campus</option>
+            {options.campuses.map((campus) => (
+              <option key={campus.id} value={campus.id}>
+                {campus.name} ({campus.code})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
           <label style={labelStyle}>Case Type</label>
           <input type="text" value={caseType} onChange={(e) => setCaseType(e.target.value)} style={fieldStyle} placeholder="e.g. General, Violence, Theft…" />
         </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
         <div>
           <label style={labelStyle}>Incident Date <span style={{ color: "#c0392b" }}>*</span></label>
           <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required style={fieldStyle} />
         </div>
+        <div>
+          <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
+          <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} required style={fieldStyle} placeholder="Where did the incident occur?" />
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 14 }}>
+        <label style={labelStyle}>Case Resolver <span style={{ color: "#c0392b" }}>*</span></label>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {resolverSlots.map((value, index) => (
+            <div key={index} style={{ display: "flex", gap: 8 }}>
+              <select
+                value={value}
+                onChange={(e) => setResolverAt(index, e.target.value)}
+                required={index === 0}
+                style={{ ...fieldStyle, flex: 1 }}
+              >
+                <option value="">Select a case resolver</option>
+                {availableResolvers.map((resolver) => (
+                  <option
+                    key={resolver.id}
+                    value={resolver.id}
+                    disabled={resolverSlots.includes(resolver.id) && value !== resolver.id}
+                  >
+                    {resolver.fullName} — {resolver.roles.join(", ")}
+                  </option>
+                ))}
+              </select>
+              {resolverSlots.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => removeResolverSlot(index)}
+                  style={{ background: "none", border: "1px solid var(--line)", borderRadius: 4, cursor: "pointer", color: "var(--muted)", padding: "0 10px" }}
+                  aria-label="Remove case resolver"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          ))}
+          {resolverSlots.length < 20 && (
+            <button
+              type="button"
+              className="user-secondary-button"
+              onClick={addResolverSlot}
+              style={{ alignSelf: "flex-start", fontSize: 12 }}
+            >
+              <Plus size={13} /> Add Case Resolver
+            </button>
+          )}
+        </div>
+        {availableResolvers.length === 0 ? (
+          <p className="user-field-hint" style={{ marginTop: 6 }}>
+            No eligible case resolvers are available{campusId ? " for this campus" : ""}.
+          </p>
+        ) : null}
       </div>
 
       <div style={{ marginBottom: 14 }}>
@@ -1005,24 +1129,6 @@ function RegisterCaseForm({
           placeholder="Briefly describe the disciplinary incident…"
           style={{ ...fieldStyle, resize: "vertical" }}
         />
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
-        <div>
-          <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
-          <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} required style={fieldStyle} placeholder="Where did the incident occur?" />
-        </div>
-        <div>
-          <label style={labelStyle}>Reported By <span style={{ color: "#c0392b" }}>*</span></label>
-          <input type="text" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} required style={fieldStyle} placeholder="Name of person reporting" />
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
-        <div>
-          <label style={labelStyle}>Reporter Phone</label>
-          <input type="tel" value={reportedByPhone} onChange={(e) => setReportedByPhone(e.target.value)} style={fieldStyle} placeholder="Optional phone number" />
-        </div>
       </div>
 
       <div style={{ marginBottom: 14 }}>

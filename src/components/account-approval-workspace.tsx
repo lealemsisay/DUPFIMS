@@ -13,14 +13,18 @@ type AccountRequest = {
   role: { id: string; name: string };
   campus: { id: string; name: string; code: string } | null;
   organizationalUnit: { id: string; name: string } | null;
+  position?: { id: string; positionNumber: number; title: string; isActive: boolean } | null;
   status: string;
   decisionReason: string | null;
   createdAt: string;
   requester: { id: string; username: string; fullName: string; email: string | null };
+  approvedUser: { id: string; username: string; status: string } | null;
   decisions: Array<{
     id: string;
     action: string;
     reason: string;
+    previousStatus?: string | null;
+    newStatus?: string | null;
     createdAt: string;
     actor: { id: string; username: string; fullName: string };
   }>;
@@ -131,7 +135,10 @@ export function AccountApprovalWorkspace() {
       <div className="dashboard-welcome user-management-heading">
         <div>
           <h1 id="account-approvals-title">Account Approval</h1>
-          <p>Review proposed account details before creating an active account.</p>
+          <p>
+            President&apos;s Office Chairman authorization queue. Pending accounts cannot
+            sign in or hold roles until approved here.
+          </p>
         </div>
         <button type="button" className="user-icon-button" onClick={() => void load()} aria-label="Refresh pending requests">
           <RefreshCw size={16} />
@@ -148,7 +155,7 @@ export function AccountApprovalWorkspace() {
           <div className="module-placeholder">
             <ShieldCheck aria-hidden="true" size={34} />
             <h2>No pending account requests</h2>
-            <p>Submitted requests will appear here for your review.</p>
+            <p>Submitted requests will appear here for your authorization review.</p>
           </div>
         ) : (
           <div className="account-approval-list">
@@ -163,8 +170,12 @@ export function AccountApprovalWorkspace() {
                 </header>
                 <dl className="user-detail-grid">
                   <div><dt>Requested role</dt><dd>{request.role.name}</dd></div>
+                  {request.position ? (
+                    <div><dt>Vice President position</dt><dd>{request.position.title}</dd></div>
+                  ) : null}
+                  <div><dt>Account status</dt><dd>{request.approvedUser?.status.replaceAll("_", " ") ?? "PENDING AUTHORIZATION"}</dd></div>
                   <div><dt>Phone</dt><dd>{request.phoneNumber ?? "—"}</dd></div>
-                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "—"}</dd></div>
+                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "All Campuses / —"}</dd></div>
                   <div><dt>Organizational unit</dt><dd>{request.organizationalUnit?.name ?? "—"}</dd></div>
                   <div><dt>Submitted by</dt><dd>{request.requester.fullName} (@{request.requester.username})</dd></div>
                   <div><dt>Submitted</dt><dd>{new Date(request.createdAt).toLocaleString()}</dd></div>
@@ -208,12 +219,15 @@ export function AccountApprovalWorkspace() {
                 />
                 {request.decisions.length > 0 ? (
                   <details className="account-approval-history">
-                    <summary>Request history</summary>
+                    <summary>Request history ({request.decisions.length})</summary>
                     <ol className="user-history-list">
                       {request.decisions.map((decision) => (
                         <li key={decision.id}>
                           <strong>{decision.action.replaceAll("_", " ")}</strong>
                           <span>{decision.actor.fullName} (@{decision.actor.username})</span>
+                          {decision.previousStatus || decision.newStatus ? (
+                            <span>{decision.previousStatus ?? "NEW"} → {decision.newStatus ?? "—"}</span>
+                          ) : null}
                           <time dateTime={decision.createdAt}>{new Date(decision.createdAt).toLocaleString()}</time>
                           <p>{decision.reason}</p>
                         </li>
@@ -238,7 +252,7 @@ export function AccountApprovalWorkspace() {
               <thead>
                 <tr>
                   <th scope="col">Proposed account</th>
-                  <th scope="col">Role</th>
+                  <th scope="col">Role / position</th>
                   <th scope="col">Requester</th>
                   <th scope="col">Status / reason</th>
                   <th scope="col">Decision date</th>
@@ -248,9 +262,20 @@ export function AccountApprovalWorkspace() {
                 {history.map((request) => (
                   <tr key={request.id}>
                     <td><strong>{request.fullName}</strong><span className="user-table-secondary">@{request.username} · {request.email}</span></td>
-                    <td>{request.role.name}</td>
+                    <td>
+                      {request.role.name}
+                      {request.position ? (
+                        <span className="user-table-secondary">{request.position.title}</span>
+                      ) : null}
+                    </td>
                     <td>{request.requester.fullName} (@{request.requester.username})</td>
-                    <td><strong>{request.status.replaceAll("_", " ")}</strong><span className="user-table-secondary">{request.decisionReason}</span></td>
+                    <td>
+                      <strong>{request.status.replaceAll("_", " ")}</strong>
+                      {request.approvedUser ? (
+                        <span className="user-table-secondary">Account: {request.approvedUser.status.replaceAll("_", " ")}</span>
+                      ) : null}
+                      <span className="user-table-secondary">{request.decisionReason}</span>
+                    </td>
                     <td>{request.decisions.at(-1) ? new Date(request.decisions.at(-1)!.createdAt).toLocaleString() : "—"}</td>
                   </tr>
                 ))}

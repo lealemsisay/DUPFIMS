@@ -168,7 +168,7 @@ export function createReportRouter({
         const pageSize = request.query.pageSize ? Number(request.query.pageSize) : 50;
 
         const filters: Record<string, any> = { status, campusId, search, page, pageSize };
-        const result = await getReports(filters);
+        const result = await getReports(request.authenticatedUser!.id, filters);
         response.setHeader("Cache-Control", "private, no-store");
         response.json(result);
       } catch (error) {

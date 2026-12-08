@@ -90,16 +90,42 @@ export type ImportPreview = {
   campusNames: Array<{ id: string; name: string; code: string }>;
 };
 
+export type CustomFieldType =
+  | "TEXT"
+  | "LONG_TEXT"
+  | "NUMBER"
+  | "DATE"
+  | "SELECT"
+  | "RADIO"
+  | "CHECKBOXES"
+  | "FILE_UPLOAD";
+
 export type CustomField = {
   id: string;
   name: string;
   label: string;
-  type: "TEXT" | "NUMBER" | "DATE" | "SELECT";
+  description?: string | null;
+  type: CustomFieldType;
   options: string[];
   required: boolean;
   isActive: boolean;
+  orderNumber?: number;
   createdAt?: string;
   _count?: { answers: number };
 };
 
-export type CustomFieldAnswer = CustomField & { value: string };
+export type CustomFieldAnswer = CustomField & {
+  value: string | string[];
+  file: { fileName: string; mimeType: string | null; size: number | null } | null;
+};
+
+export const customFieldTypeLabels: Record<CustomFieldType, string> = {
+  TEXT: "Text",
+  LONG_TEXT: "Long text",
+  NUMBER: "Number",
+  DATE: "Date",
+  SELECT: "Dropdown",
+  RADIO: "Radio",
+  CHECKBOXES: "Checkboxes",
+  FILE_UPLOAD: "File upload",
+};

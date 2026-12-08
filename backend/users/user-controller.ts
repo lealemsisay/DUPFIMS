@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { NextFunction, Request, Response } from "express";
 import {
+  AccountAuthorizationError,
   ExclusiveRoleAlreadyAssignedError,
   UsernameAlreadyInUseError,
 } from "./user-repository";
@@ -13,6 +14,10 @@ export function sendUserError(
   response: Response,
   next: NextFunction,
 ) {
+  if (error instanceof AccountAuthorizationError) {
+    response.status(error.status).json({ error: error.message });
+    return;
+  }
   if (
     error instanceof ExclusiveRoleAlreadyAssignedError ||
     error instanceof UsernameAlreadyInUseError

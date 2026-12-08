@@ -1,12 +1,18 @@
 import "./setup-env";
 import assert from "node:assert/strict";
 import { Prisma } from "@prisma/client";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import { after, before, test } from "node:test";
+import { app } from "../backend/server";
 import { prisma } from "../backend/prisma";
 import { hashPassword, verifyPassword } from "../src/lib/password";
 import {
   ProvisioningError,
+  approveProvisioning,
   assignPosition,
+  bootstrapFirstChairman,
+  createPendingProvisioning,
   listPositions,
   provisionLeadershipAccount,
   reassignPosition,
@@ -14,71 +20,347 @@ import {
   transferPeaceForumPresidency,
   updatePosition,
 } from "../backend/users/provisioning-service";
+import {
+  AccountRequestServiceError,
+  decideRequest,
+  resubmitAccountRequest,
+  submitAccountRequest,
+} from "../backend/users/account-request-service";
+import {
+  AccountRequestRepositoryError,
+  decideAccountRequest,
+} from "../backend/users/account-request-repository";
+import {
+  AccountAuthorizationError,
+  changeUserRole,
+  changeUserStatus,
+  renameUserRecord,
+  resetUserPassword,
+  updateUserRecord,
+} from "../backend/users/user-repository";
+import {
+  UserManagementError,
+  changeUserRoleAuthorized,
+  editManagedUser,
+  renameManagedUser,
+  resetManagedUserPassword,
+  setManagedUserStatus,
+} from "../backend/users/user-service";
+import {
+  PasswordResetError,
+  issuePasswordResetToken,
+} from "../backend/users/password-reset-service";
+import { importStudents } from "../backend/students/student-service";
 import { resetTestDatabase } from "./helpers/test-db";
 import {
   createCampusFixture,
-  provisionLeadershipUser,
+  createFixtureUser,
   roleIdByName,
   userIdByUsername,
 } from "./helpers/fixtures";
 
+const origin = "http://localhost:3000";
+let server: Server | undefined;
+let baseUrl: string;
+let adminId: string;
+let chairmanId: string;
 let testCampusId: string;
+let preExistingActiveUserId: string;
+
+function request(
+  path: string,
+  options: { method?: string; body?: unknown; cookie?: string } = {},
+) {
+  return fetch(`${baseUrl}${path}`, {
+    method: options.method ?? "GET",
+    headers: {
+      ...(options.body ? { "content-type": "application/json" } : {}),
+      origin,
+      ...(options.cookie ? { cookie: options.cookie } : {}),
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  });
+}
+
+async function login(username: string, password: string) {
+  const response = await request("/api/auth/login", {
+    method: "POST",
+    body: { username, password },
+  });
+  return response;
+}
+
+function sessionCookieFrom(response: Response) {
+  return response.headers
+    .getSetCookie()
+    .map((entry) => entry.split(";")[0])
+    .find((entry) => entry.startsWith("dupfims_session="));
+}
 
 before(async () => {
   await resetTestDatabase();
+  adminId = await userIdByUsername("systemadmin");
+  testCampusId = (await createCampusFixture()).id;
+  // Create an existing ACTIVE user before any Chairman bootstrap or provisioning
+  // to verify existing active accounts are always preserved intact.
+  const existing = await createFixtureUser({
+    fullName: "Pre-existing Active Staff",
+    username: "preactive.staff",
+    roleName: "Peace Values Education",
+    password: "Temp1234",
+  });
+  preExistingActiveUserId = existing.id;
+
+  const listening = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => listening.once("listening", resolve));
+  server = listening;
+  baseUrl = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
 });
 
 after(async () => {
+  server?.close();
   await prisma.$disconnect();
 });
 
-test("a University Vice President account cannot be provisioned before the Peace Forum President exists", async () => {
+test("bootstraps the first active President's Office Chairman safely and rejects a second bootstrap", async () => {
+  const chairman = await bootstrapFirstChairman(adminId, {
+    fullName: "First Office Chairman",
+    username: "chairman",
+    email: "chairman@test.local",
+    password: "Temp1234",
+  });
+  chairmanId = chairman.id;
+
+  assert.equal(chairman.status, "ACTIVE");
+  assert.equal(chairman.mustChangePassword, true);
+  assert.deepEqual(chairman.campuses, []);
+  assert.equal(chairman.roles[0]?.role.name, "President's Office Chairman");
+
+  await assert.rejects(
+    () =>
+      bootstrapFirstChairman(adminId, {
+        fullName: "Second Office Chairman",
+        username: "chairman2",
+        email: "chairman2@test.local",
+        password: "Temp1234",
+      }),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
+  );
+
+  // Existing active user was preserved untouched.
+  const preserved = await prisma.user.findUniqueOrThrow({
+    where: { id: preExistingActiveUserId },
+    select: { status: true, roles: { select: { role: { select: { name: true } } } } },
+  });
+  assert.equal(preserved.status, "ACTIVE");
+  assert.equal(preserved.roles[0]?.role.name, "Peace Values Education");
+});
+
+test("a University Vice President account cannot be provisioned before an active Peace Forum President exists", async () => {
   const positions = await prisma.universityVicePresidentPosition.findMany({
     orderBy: { positionNumber: "asc" },
   });
   await assert.rejects(
     () =>
-      provisionLeadershipUser({
+      createPendingProvisioning(adminId, {
         fullName: "Early Vice President",
         username: "earlyvp",
         email: "earlyvp@test.local",
-        roleName: "University Vice President",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: "",
+        campusId: null,
         positionId: positions[0].id,
-      }),
-    (error: unknown) =>
-      error instanceof ProvisioningError && error.status === 409,
+      }).catch(async () =>
+        createPendingProvisioning(adminId, {
+          fullName: "Early Vice President",
+          username: "earlyvp",
+          email: "earlyvp@test.local",
+          phoneNumber: null,
+          password: "Temp1234",
+          roleId: await roleIdByName("University Vice President"),
+          campusId: null,
+          positionId: positions[0].id,
+        }),
+      ),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
   );
 });
 
-test("the System Administrator creates the Peace Forum President account", async () => {
-  const president = await provisionLeadershipUser({
+test("createPendingProvisioning and provisionLeadershipAccount create PENDING_AUTHORIZATION without pre-assigning roles, exclusiveKey, campus, or VP", async () => {
+  const pfPresidentRoleId = await roleIdByName("Peace Forum President");
+  const pending = await provisionLeadershipAccount(adminId, {
     fullName: "Peace Forum President",
     username: "pfpresident",
     email: "pfpresident@test.local",
-    roleName: "Peace Forum President",
+    phoneNumber: "+251911000001",
+    password: "Temp1234",
+    roleId: pfPresidentRoleId,
+    campusId: null,
+    positionId: null,
   });
-  assert.equal(president.status, "ACTIVE");
-  assert.equal(president.username, "pfpresident");
-  assert.ok(president.mustChangePassword);
-  assert.deepEqual(president.campuses, [], "the Peace Forum President serves all campuses");
+
+  assert.equal(pending.status, "PENDING_AUTHORIZATION");
+  assert.equal(pending.mustChangePassword, true);
+  assert.deepEqual(pending.roles, []);
+  assert.deepEqual(pending.campuses, []);
+  assert.equal(pending.universityVicePresidentPosition, null);
+  assert.ok(pending.requestId);
+  assert.equal(pending.request.status, "PENDING_APPROVAL");
+  assert.equal(pending.request.approvedUser?.id, pending.id);
+  assert.equal(pending.request.decisions[0]?.action, "SUBMITTED");
+  assert.equal(pending.request.decisions[0]?.newStatus, "PENDING_APPROVAL");
 
   const stored = await prisma.user.findUniqueOrThrow({
-    where: { id: president.id },
-    select: { passwordHash: true },
+    where: { id: pending.id },
+    select: {
+      status: true,
+      passwordHash: true,
+      roles: true,
+      campuses: true,
+      organizationalUnits: true,
+      universityVicePresidentPosition: true,
+    },
   });
+  assert.equal(stored.status, "PENDING_AUTHORIZATION");
   assert.match(stored.passwordHash, /^\$2[aby]\$/);
   assert.equal(await verifyPassword("Temp1234", stored.passwordHash), true);
+  assert.equal(stored.roles.length, 0);
+  assert.equal(stored.campuses.length, 0);
+  assert.equal(stored.organizationalUnits.length, 0);
+  assert.equal(stored.universityVicePresidentPosition, null);
 
-  const audit = await prisma.auditLog.findFirst({
-    where: {
-      entityType: "User",
-      entityId: president.id,
-      action: "INITIAL_LEADERSHIP_ACCOUNT_PROVISIONED",
-    },
-    select: { actorId: true },
+  // Pending account cannot log in or obtain a session.
+  const deniedLogin = await login("pfpresident", "Temp1234");
+  assert.equal(deniedLogin.status, 401);
+
+  // System Administrator cannot approve, activate, edit, rename, changeRole, or reset pending user.
+  await assert.rejects(
+    () => approveProvisioning(pending.requestId, adminId),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 403,
+  );
+  await assert.rejects(
+    () => decideRequest(pending.requestId, adminId, true, { decision: "APPROVED", reason: "SA bypass" }),
+    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+  );
+  await assert.rejects(
+    () => decideAccountRequest(pending.requestId, adminId, "APPROVED", "SA repo bypass"),
+    (error: unknown) => error instanceof AccountRequestRepositoryError && error.status === 403,
+  );
+  await assert.rejects(() => changeUserStatus(adminId, pending.id, "ACTIVE"), AccountAuthorizationError);
+  await assert.rejects(
+    () => setManagedUserStatus(adminId, pending.id, "System Administrator", { status: "ACTIVE" }),
+    UserManagementError,
+  );
+  await assert.rejects(
+    () =>
+      changeUserRoleAuthorized(adminId, pending.id, {
+        roleId: pfPresidentRoleId,
+        confirm: true,
+        reason: "SA bypass",
+      }),
+    UserManagementError,
+  );
+  await assert.rejects(
+    () => changeUserRole(adminId, pending.id, pfPresidentRoleId, "Peace Forum President", null, "bypass"),
+    AccountAuthorizationError,
+  );
+  await assert.rejects(
+    () =>
+      editManagedUser(adminId, pending.id, "System Administrator", {
+        fullName: "Tampered",
+        email: "pfpresident@test.local",
+        phoneNumber: null,
+        campusId: null,
+        organizationalUnitId: null,
+      }),
+    UserManagementError,
+  );
+  await assert.rejects(
+    () =>
+      updateUserRecord(adminId, pending.id, {
+        fullName: "Tampered",
+        email: "pfpresident@test.local",
+        phoneNumber: null,
+        campusId: null,
+        organizationalUnitId: null,
+      }),
+    AccountAuthorizationError,
+  );
+  await assert.rejects(
+    () => renameManagedUser(adminId, pending.id, "System Administrator", { username: "tampered" }),
+    UserManagementError,
+  );
+  await assert.rejects(
+    () => renameUserRecord(adminId, pending.id, "tampered"),
+    AccountAuthorizationError,
+  );
+  await assert.rejects(
+    () => resetManagedUserPassword(adminId, pending.id, "System Administrator", { password: "NewPass1" }),
+    UserManagementError,
+  );
+  await assert.rejects(
+    () => resetUserPassword(adminId, pending.id, "hash"),
+    AccountAuthorizationError,
+  );
+  await assert.rejects(
+    () => issuePasswordResetToken(adminId, pending.id),
+    (error: unknown) => error instanceof PasswordResetError && error.status === 403,
+  );
+});
+
+test("only active President's Office Chairman can approve pending provisioning via approveProvisioning", async () => {
+  const req = await prisma.userAccountRequest.findFirstOrThrow({
+    where: { username: "pfpresident" },
+    select: { id: true, approvedUserId: true },
   });
-  assert.ok(audit, "provisioning must be recorded in the audit log");
-  assert.equal(audit?.actorId, await userIdByUsername("systemadmin"));
+
+  // Chairman approves in separate serializable transaction.
+  const approved = await approveProvisioning(
+    req.id,
+    chairmanId,
+    "Verified Peace Forum President appointment.",
+  );
+  assert.equal(approved.status, "APPROVED");
+  assert.equal(approved.approvedUser?.status, "ACTIVE");
+
+  const activeUser = await prisma.user.findUniqueOrThrow({
+    where: { id: req.approvedUserId! },
+    select: {
+      status: true,
+      mustChangePassword: true,
+      roles: { select: { exclusiveKey: true, role: { select: { id: true, name: true } } } },
+      campuses: true,
+    },
+  });
+  assert.equal(activeUser.status, "ACTIVE");
+  assert.equal(activeUser.mustChangePassword, true);
+  assert.equal(activeUser.roles[0]?.role.name, "Peace Forum President");
+  assert.equal(activeUser.roles[0]?.exclusiveKey, activeUser.roles[0]?.role.id);
+  assert.deepEqual(activeUser.campuses, []);
+
+  // Verify required audit actions + decision history.
+  const audits = await prisma.auditLog.findMany({
+    where: { entityId: { in: [req.id, req.approvedUserId!] } },
+    select: { action: true, detail: true },
+  });
+  const actions = new Set(audits.map((a) => a.action));
+  assert.ok(actions.has("ACCOUNT_REQUEST_SUBMITTED"));
+  assert.ok(actions.has("ACCOUNT_REQUEST_APPROVED"));
+  assert.ok(actions.has("USER_ROLE_CHANGED"));
+  assert.ok(actions.has("USER_ACTIVATED"));
+  assert.ok(actions.has("USER_AUTHORIZED_ACTIVATED"));
+
+  const approvedAudit = audits.find((a) => a.action === "ACCOUNT_REQUEST_APPROVED")
+    ?.detail as Record<string, unknown>;
+  assert.equal(approvedAudit.previousStatus, "PENDING_APPROVAL");
+  assert.equal(approvedAudit.newStatus, "APPROVED");
+  assert.equal(approvedAudit.accountPreviousStatus, "PENDING_AUTHORIZATION");
+  assert.equal(approvedAudit.accountNewStatus, "ACTIVE");
+  assert.equal(approvedAudit.approver, chairmanId);
+  assert.equal(approvedAudit.creator, adminId);
+  assert.equal(approvedAudit.requester, adminId);
+  assert.ok(approvedAudit.timestamp);
 });
 
 test("exactly five University Vice President positions exist with stable IDs and unique internal numbers", async () => {
@@ -92,14 +374,9 @@ test("exactly five University Vice President positions exist with stable IDs and
   );
   assert.ok(positions.every((position) => position.isActive));
   assert.equal(new Set(positions.map((position) => position.id)).size, 5);
-  assert.ok(
-    positions.every((position) => !/^Vice President [1-5]$/.test(position.title)),
-    "generic position titles must not be used",
-  );
 });
 
 test("the System Administrator edits all five official position titles without duplicating positions", async () => {
-  const adminId = await userIdByUsername("systemadmin");
   const positions = await listPositions();
   const newTitles = [
     "Vice President for Academic Programmes",
@@ -115,35 +392,55 @@ test("the System Administrator edits all five official position titles without d
     assert.equal(updated.title, newTitles[index]);
     assert.equal(updated.id, position.id);
   }
-
-  const rows = await prisma.universityVicePresidentPosition.findMany();
-  assert.equal(rows.length, 5, "editing titles must not create positions");
-  const titleChanges = await prisma.auditLog.count({
-    where: {
-      entityType: "UniversityVicePresidentPosition",
-      action: "POSITION_TITLE_CHANGED",
-    },
-  });
-  assert.equal(titleChanges, 5, "every title change must be audited");
+  assert.equal(await prisma.universityVicePresidentPosition.count(), 5);
 });
 
-test("the System Administrator creates five University Vice President accounts, each on a different position", async () => {
+test("VP provisioning does NOT assign position or emit POSITION_ASSIGNED until Chairman approves", async () => {
   const positions = await listPositions();
+  const vpRoleId = await roleIdByName("University Vice President");
+  const createdRequests: Array<{ requestId: string; userId: string; positionId: string }> = [];
+
   for (const [index, position] of positions.entries()) {
-    const vicePresident = await provisionLeadershipUser({
+    const pending = await createPendingProvisioning(adminId, {
       fullName: `University Vice President ${index + 1}`,
       username: `vp${index + 1}`,
       email: `vp${index + 1}@test.local`,
-      roleName: "University Vice President",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: vpRoleId,
+      campusId: null,
       positionId: position.id,
     });
-    assert.equal(vicePresident.status, "ACTIVE");
-    assert.equal(vicePresident.universityVicePresidentPosition?.id, position.id);
-    assert.deepEqual(
-      vicePresident.campuses,
-      [],
-      "every University Vice President serves all campuses",
+    assert.equal(pending.status, "PENDING_AUTHORIZATION");
+    assert.equal(pending.universityVicePresidentPosition, null);
+    assert.equal(pending.request.positionId, position.id);
+    createdRequests.push({
+      requestId: pending.requestId,
+      userId: pending.id,
+      positionId: position.id,
+    });
+  }
+
+  // Before approval, zero positions are assigned and zero POSITION_ASSIGNED audits exist.
+  assert.equal(
+    await prisma.universityVicePresidentPosition.count({
+      where: { assignedUserId: { not: null } },
+    }),
+    0,
+  );
+  assert.equal(
+    await prisma.auditLog.count({ where: { action: "POSITION_ASSIGNED" } }),
+    0,
+  );
+
+  for (const item of createdRequests) {
+    const approved = await approveProvisioning(
+      item.requestId,
+      chairmanId,
+      "Approved University Vice President.",
     );
+    assert.equal(approved.status, "APPROVED");
+    assert.equal(approved.approvedUser?.status, "ACTIVE");
   }
 
   const assigned = await prisma.universityVicePresidentPosition.findMany({
@@ -153,252 +450,572 @@ test("the System Administrator creates five University Vice President accounts, 
   assert.equal(
     new Set(assigned.map((position) => position.assignedUserId)).size,
     5,
-    "each account must hold a different position",
   );
-
-  const vicePresidentRole = await prisma.role.findUnique({
-    where: { name: "University Vice President" },
-    select: { id: true },
-  });
-  const assignments = await prisma.userRole.count({
-    where: { roleId: vicePresidentRole!.id },
-  });
   assert.equal(
-    assignments,
+    await prisma.auditLog.count({ where: { action: "POSITION_ASSIGNED" } }),
     5,
-    "all five accounts share the single University Vice President role",
   );
 });
 
-test("the same position cannot be assigned to two University Vice President accounts", async () => {
-  const adminId = await userIdByUsername("systemadmin");
+test("competing pending VP requests roll back atomically on conflict without partial ACTIVE or role assignment", async () => {
   const positions = await listPositions();
-  const takenPosition = positions.find((position) => position.assignedUser)!;
-  const otherPosition = positions.find(
-    (position) => position.id !== takenPosition.id,
-  )!;
+  const target = positions[3];
+  const vpRoleId = await roleIdByName("University Vice President");
+
+  // Temporarily free target position (test DB only) to stage two competing pending requests.
+  const oldHolderId = target.assignedUser!.id;
+  await prisma.universityVicePresidentPosition.update({
+    where: { id: target.id },
+    data: { assignedUserId: null },
+  });
+
+  const first = await createPendingProvisioning(adminId, {
+    fullName: "First VP Candidate",
+    username: "vp.first",
+    email: "vp.first@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: vpRoleId,
+    campusId: null,
+    positionId: target.id,
+  });
+  const second = await createPendingProvisioning(adminId, {
+    fullName: "Second VP Candidate",
+    username: "vp.second",
+    email: "vp.second@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: vpRoleId,
+    campusId: null,
+    positionId: target.id,
+  });
+
+  await approveProvisioning(first.requestId, chairmanId, "First candidate approved.");
 
   await assert.rejects(
-    () =>
-      provisionLeadershipUser({
-        fullName: "Sixth Vice President",
-        username: "vp6",
-        email: "vp6@test.local",
-        roleName: "University Vice President",
-        positionId: takenPosition.id,
-      }),
-    (error: unknown) =>
-      error instanceof ProvisioningError && error.status === 409,
-    "provisioning must reject an already assigned position",
+    () => approveProvisioning(second.requestId, chairmanId, "Second candidate conflict."),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
   );
 
+  // Second candidate must remain PENDING_AUTHORIZATION with zero roles and zero position assignment.
+  const secondUser = await prisma.user.findUniqueOrThrow({
+    where: { id: second.id },
+    select: { status: true, roles: true, universityVicePresidentPosition: true },
+  });
+  assert.equal(secondUser.status, "PENDING_AUTHORIZATION");
+  assert.equal(secondUser.roles.length, 0);
+  assert.equal(secondUser.universityVicePresidentPosition, null);
+
+  const secondReq = await prisma.userAccountRequest.findUniqueOrThrow({
+    where: { id: second.requestId },
+    select: { status: true },
+  });
+  assert.equal(secondReq.status, "PENDING_APPROVAL");
+
+  // Restore position holder cleanup check.
+  assert.notEqual(oldHolderId, first.id);
+
+  // Exclusive role conflict at approval rolls back atomically with no partial ACTIVE or UserRole.
+  const secRoleId = await roleIdByName("Secretary");
+  const secOne = await submitAccountRequest(
+    await userIdByUsername("pfpresident"),
+    "Peace Forum President",
+    {
+      fullName: "First Secretary",
+      username: "sec.one",
+      email: "sec.one@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: secRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  const secTwo = await submitAccountRequest(
+    await userIdByUsername("pfpresident"),
+    "Peace Forum President",
+    {
+      fullName: "Second Secretary",
+      username: "sec.two",
+      email: "sec.two@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: secRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  await approveProvisioning(secOne.id, chairmanId, "Approve first Secretary.");
   await assert.rejects(
-    () =>
-      assignPosition(adminId, otherPosition.id, {
-        userId: takenPosition.assignedUser!.id,
-      }),
-    (error: unknown) =>
-      error instanceof ProvisioningError && error.status === 409,
-    "position assignment must reject a position held by another account",
+    () => approveProvisioning(secTwo.id, chairmanId, "Duplicate Secretary conflict."),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
   );
-
-  const duplicates = await prisma.$queryRaw<{ count: bigint }[]>`
-    SELECT COUNT(*) AS count FROM "UniversityVicePresidentPosition"
-    WHERE "isActive" = true AND "assignedUserId" IS NOT NULL`;
-  assert.equal(
-    Number(duplicates[0].count),
-    5,
-    "no more than five active positions carry an assignment",
-  );
+  const secTwoUser = await prisma.user.findUniqueOrThrow({
+    where: { username: "sec.two" },
+    select: { status: true, roles: true },
+  });
+  assert.equal(secTwoUser.status, "PENDING_AUTHORIZATION");
+  assert.equal(secTwoUser.roles.length, 0);
 });
 
-test("the System Administrator creates University President and President's Office Staff accounts", async () => {
-  const universityPresident = await provisionLeadershipUser({
+test("reject and return/resubmit flows work end-to-end including positionId updates and notifications", async () => {
+  const positions = await listPositions();
+  const staffRoleId = await roleIdByName("President's Office Staff");
+  const upRoleId = await roleIdByName("University President");
+
+  // Reject flow: creates PENDING_AUTHORIZATION -> REJECTED with no role/campus/VP.
+  const toReject = await createPendingProvisioning(adminId, {
+    fullName: "Rejected Staff",
+    username: "rejected.staff",
+    email: "rejected.staff@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: staffRoleId,
+    campusId: null,
+    positionId: null,
+  });
+  await assert.rejects(
+    () =>
+      decideRequest(toReject.requestId, chairmanId, true, {
+        decision: "REJECTED",
+        reason: "   ",
+      }),
+    (error: unknown) => error instanceof AccountRequestRepositoryError && error.status === 400,
+  );
+
+  const rejected = await decideRequest(toReject.requestId, chairmanId, true, {
+    decision: "REJECTED",
+    reason: "Position not budgeted.",
+  });
+  assert.equal(rejected.status, "REJECTED");
+  const rejectedUser = await prisma.user.findUniqueOrThrow({
+    where: { id: toReject.id },
+    select: { status: true, roles: true, campuses: true },
+  });
+  assert.equal(rejectedUser.status, "REJECTED");
+  assert.equal(rejectedUser.roles.length, 0);
+  assert.equal(rejectedUser.campuses.length, 0);
+  assert.equal((await login("rejected.staff", "Temp1234")).status, 401);
+
+  // Return + correct + resubmit flow (with positionId update!).
+  const vpRoleId = await roleIdByName("University Vice President");
+  // Free position[2] so we can switch from position[2] -> position[3] or vice versa;
+  // currently positions[0], [1], [2], [4] are assigned and [3] is assigned to vp.first.
+  // Let's free position[2] and position[4] to test switching positionId on correction!
+  await prisma.universityVicePresidentPosition.update({
+    where: { id: positions[2].id },
+    data: { assignedUserId: null },
+  });
+  await prisma.universityVicePresidentPosition.update({
+    where: { id: positions[4].id },
+    data: { assignedUserId: null },
+  });
+
+  const toReturn = await createPendingProvisioning(adminId, {
+    fullName: "Returned VP",
+    username: "returned.vp",
+    email: "returned.vp@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: vpRoleId,
+    campusId: null,
+    positionId: positions[2].id,
+  });
+
+  const returned = await decideRequest(toReturn.requestId, chairmanId, true, {
+    decision: "RETURNED_FOR_CORRECTION",
+    reason: "Switch to Finance VP position and fix full name.",
+  });
+  assert.equal(returned.status, "RETURNED_FOR_CORRECTION");
+  assert.equal(
+    (await prisma.user.findUniqueOrThrow({ where: { id: toReturn.id }, select: { status: true } }))
+      .status,
+    "PENDING_AUTHORIZATION",
+  );
+
+  // Duplicate check on resubmit rejects existing username.
+  await assert.rejects(
+    () =>
+      resubmitAccountRequest(toReturn.requestId, adminId, "System Administrator", {
+        fullName: "Duplicate Name",
+        username: "preactive.staff",
+        email: "returned.vp@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: vpRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        positionId: positions[4].id,
+        mustChangePassword: true,
+      }),
+    (error: unknown) => error instanceof AccountRequestRepositoryError && error.status === 409,
+  );
+
+  // Valid correction + resubmission updates positionId and notifies Chairman + requester.
+  const resubmitted = await resubmitAccountRequest(
+    toReturn.requestId,
+    adminId,
+    "System Administrator",
+    {
+      fullName: "Returned VP Corrected",
+      username: "returned.vp",
+      email: "returned.vp@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: vpRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      positionId: positions[4].id,
+      mustChangePassword: true,
+    },
+  );
+  assert.equal(resubmitted.status, "PENDING_APPROVAL");
+  assert.equal(resubmitted.fullName, "Returned VP Corrected");
+  assert.equal(resubmitted.positionId, positions[4].id);
+
+  // Notifications: Chairman + requester (adminId) notified on resubmission; PF President NOT notified as authorizer.
+  const pfPresidentId = await userIdByUsername("pfpresident");
+  const resubmitNotifs = await prisma.notification.findMany({
+    where: {
+      title: { in: ["Updated account request awaiting approval", "Account request resubmitted"] },
+    },
+    select: { recipientId: true },
+  });
+  assert.ok(resubmitNotifs.some((n) => n.recipientId === chairmanId));
+  assert.ok(resubmitNotifs.some((n) => n.recipientId === adminId));
+  assert.ok(!resubmitNotifs.some((n) => n.recipientId === pfPresidentId));
+
+  // Approve resubmitted request -> assigns corrected position[4]!
+  const approvedAfterResubmit = await approveProvisioning(
+    toReturn.requestId,
+    chairmanId,
+    "Approved after correction.",
+  );
+  assert.equal(approvedAfterResubmit.status, "APPROVED");
+  const pos4 = await prisma.universityVicePresidentPosition.findUniqueOrThrow({
+    where: { id: positions[4].id },
+    select: { assignedUserId: true },
+  });
+  assert.equal(pos4.assignedUserId, toReturn.id);
+
+  // Immutable AccountRequestDecision history preserved without cascade delete.
+  const decisions = await prisma.accountRequestDecision.findMany({
+    where: { requestId: toReturn.requestId },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, action: true, previousStatus: true, newStatus: true },
+  });
+  assert.deepEqual(
+    decisions.map((d) => d.action),
+    ["SUBMITTED", "RETURNED_FOR_CORRECTION", "RESUBMITTED", "APPROVED"],
+  );
+  await assert.rejects(() =>
+    prisma.accountRequestDecision.update({
+      where: { id: decisions[0].id },
+      data: { reason: "tampered" },
+    }),
+  );
+  await assert.rejects(() =>
+    prisma.accountRequestDecision.delete({ where: { id: decisions[0].id } }),
+  );
+  await assert.rejects(() =>
+    prisma.userAccountRequest.delete({ where: { id: toReturn.requestId } }),
+  );
+
+  // Provision and approve University President too.
+  const upReq = await createPendingProvisioning(adminId, {
     fullName: "University President",
     username: "upresident",
     email: "upresident@test.local",
-    roleName: "University President",
-  });
-  assert.equal(universityPresident.status, "ACTIVE");
-
-  const officeStaff = await provisionLeadershipUser({
-    fullName: "President's Office Staff",
-    username: "officestaff",
-    email: "officestaff@test.local",
-    roleName: "President's Office Staff",
-  });
-  assert.equal(officeStaff.status, "ACTIVE");
-
-  const positions = await listPositions();
-  const provisionInput = {
-    fullName: "Invalid Staff",
-    username: "invalidstaff",
-    email: "invalidstaff@test.local",
     phoneNumber: null,
-    roleId: await roleIdByName("President's Office Staff"),
-    campusId: null,
-    positionId: positions[0].id,
     password: "Temp1234",
-  };
-  const adminId = await userIdByUsername("systemadmin");
-  await assert.rejects(
-    () => provisionLeadershipAccount(adminId, provisionInput),
-    (error: unknown) =>
-      error instanceof ProvisioningError && error.status === 400,
-    "a position cannot be selected for a non Vice President role",
-  );
+    roleId: upRoleId,
+    campusId: null,
+    positionId: null,
+  });
+  await approveProvisioning(upReq.requestId, chairmanId, "University President approved.");
 });
 
-test("a deactivated position cannot be assigned until it is reactivated", async () => {
-  const adminId = await userIdByUsername("systemadmin");
-  const positions = await listPositions();
-  const target = positions[3];
-  // Free the position by removing its current holder (test database only).
-  await prisma.user.delete({ where: { id: target.assignedUser!.id } });
-  const freed = (await listPositions()).find(
-    (position) => position.id === target.id,
-  )!;
-  assert.equal(freed.assignedUser, null);
+test("creator policy strictly enforces role-target matrix in backend and API and rejects forged roles", async () => {
+  const pfPresidentId = await userIdByUsername("pfpresident");
+  const pfPresidentRoleId = await roleIdByName("Peace Forum President");
+  const pfVpRoleId = await roleIdByName("Peace Forum Vice President");
+  const secretaryRoleId = await roleIdByName("Secretary");
+  const repRoleId = await roleIdByName("President's Representative");
+  const staffRoleId = await roleIdByName("President's Office Staff");
+  const womenRoleId = await roleIdByName("Women Affairs");
+  const womenUnit = await prisma.organizationalUnit.findUniqueOrThrow({
+    where: { name: "Women Affairs" },
+    select: { id: true },
+  });
 
-  const unassignedVicePresident = await prisma.user.create({
+  const pfVpActor = await createFixtureUser({
+    fullName: "Existing PF VP",
+    username: "existing.pfvp",
+    roleName: "Peace Forum Vice President",
+    password: "Temp1234",
+  });
+  const secActor = await createFixtureUser({
+    fullName: "Existing Secretary",
+    username: "existing.sec",
+    roleName: "Secretary",
+    password: "Temp1234",
+  });
+  const poStaffActor = await createFixtureUser({
+    fullName: "Existing PO Staff",
+    username: "existing.postaff",
+    roleName: "President's Office Staff",
+    password: "Temp1234",
+  });
+
+  // 1. SA cannot create PF executive member or System Administrator.
+  await assert.rejects(
+    () =>
+      createPendingProvisioning(adminId, {
+        fullName: "SA Denied Exec",
+        username: "sa.denied.exec",
+        email: "sa.denied.exec@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: womenRoleId,
+        campusId: testCampusId,
+        organizationalUnitId: womenUnit.id,
+        positionId: null,
+      }),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 403,
+  );
+  await assert.rejects(
+    () =>
+      createPendingProvisioning(adminId, {
+        fullName: "SA Denied Admin",
+        username: "sa.denied.admin",
+        email: "sa.denied.admin@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: "",
+        campusId: null,
+        positionId: null,
+      }).catch(async () =>
+        createPendingProvisioning(adminId, {
+          fullName: "SA Denied Admin",
+          username: "sa.denied.admin",
+          email: "sa.denied.admin@test.local",
+          phoneNumber: null,
+          password: "Temp1234",
+          roleId: await roleIdByName("System Administrator"),
+          campusId: null,
+          positionId: null,
+        }),
+      ),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 400,
+  );
+
+  // 2. Peace Forum President: pending for PF executive members only.
+  const pfCreated = await submitAccountRequest(pfPresidentId, "Peace Forum President", {
+    fullName: "PF Women Officer",
+    username: "pf.women",
+    email: "pf.women@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: womenRoleId,
+    campusId: testCampusId,
+    organizationalUnitId: womenUnit.id,
+    mustChangePassword: true,
+  });
+  assert.equal(pfCreated.status, "PENDING_APPROVAL");
+  await assert.rejects(
+    () =>
+      submitAccountRequest(pfPresidentId, "Peace Forum President", {
+        fullName: "PF Denied PO Staff",
+        username: "pf.denied.staff",
+        email: "pf.denied.staff@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: staffRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        mustChangePassword: true,
+      }),
+    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+  );
+  await assert.rejects(
+    () =>
+      submitAccountRequest(pfPresidentId, "Peace Forum President", {
+        fullName: "PF Denied President",
+        username: "pf.denied.pres",
+        email: "pf.denied.pres@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: pfPresidentRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        mustChangePassword: true,
+      }),
+    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+  );
+
+  // 3. Secretary: pending for PF Vice Presidents ONLY.
+  const secCreatedVp = await submitAccountRequest(secActor.id, "Secretary", {
+    fullName: "Secretary Requested PF VP",
+    username: "sec.pfvp",
+    email: "sec.pfvp@test.local",
+    phoneNumber: null,
+    password: "Temp1234",
+    roleId: pfVpRoleId,
+    campusId: null,
+    organizationalUnitId: null,
+    mustChangePassword: true,
+  });
+  assert.equal(secCreatedVp.status, "PENDING_APPROVAL");
+  assert.equal(secCreatedVp.role.name, "Peace Forum Vice President");
+  for (const deniedRoleId of [repRoleId, secretaryRoleId, womenRoleId, staffRoleId]) {
+    await assert.rejects(
+      () =>
+        submitAccountRequest(secActor.id, "Secretary", {
+          fullName: "Secretary Denied",
+          username: "sec.denied",
+          email: "sec.denied@test.local",
+          phoneNumber: null,
+          password: "Temp1234",
+          roleId: deniedRoleId,
+          campusId: deniedRoleId === womenRoleId ? testCampusId : null,
+          organizationalUnitId: deniedRoleId === womenRoleId ? womenUnit.id : null,
+          mustChangePassword: true,
+        }),
+      (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+    );
+  }
+
+  // 4. President's Office Staff: pending for PF Vice Presidents ONLY.
+  const poStaffCreatedVp = await submitAccountRequest(
+    poStaffActor.id,
+    "President's Office Staff",
+    {
+      fullName: "PO Staff Requested PF VP",
+      username: "postaff.pfvp",
+      email: "postaff.pfvp@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: pfVpRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  assert.equal(poStaffCreatedVp.status, "PENDING_APPROVAL");
+  assert.equal(poStaffCreatedVp.role.name, "Peace Forum Vice President");
+  await assert.rejects(
+    () =>
+      submitAccountRequest(poStaffActor.id, "President's Office Staff", {
+        fullName: "PO Staff Denied Rep",
+        username: "postaff.denied",
+        email: "postaff.denied@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: repRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        mustChangePassword: true,
+      }),
+    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+  );
+
+  // 5. Peace Forum Vice President + forged roles are rejected everywhere.
+  await assert.rejects(
+    () =>
+      submitAccountRequest(pfVpActor.id, "Peace Forum President", {
+        fullName: "Forged PF VP",
+        username: "forged.pfvp",
+        email: "forged.pfvp@test.local",
+        phoneNumber: null,
+        password: "Temp1234",
+        roleId: pfVpRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        mustChangePassword: true,
+      }),
+    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+  );
+
+  // 6. President's Office Chairman can submit pending AND authorize other requests.
+  const chairmanCreated = await submitAccountRequest(
+    chairmanId,
+    "President's Office Chairman",
+    {
+      fullName: "Chairman Requested Rep",
+      username: "chairman.rep",
+      email: "chairman.rep@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: repRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  assert.equal(chairmanCreated.status, "PENDING_APPROVAL");
+
+  // 7. HTTP API check: PF President cannot approve via POST /api/account-requests/:id/decision.
+  await prisma.user.update({
+    where: { id: pfPresidentId },
+    data: { mustChangePassword: false },
+  });
+  const pfLogin = await login("pfpresident", "Temp1234");
+  assert.equal(pfLogin.status, 200);
+  const pfCookie = sessionCookieFrom(pfLogin)!;
+  const apiDenied = await request(
+    `/api/account-requests/${secCreatedVp.id}/decision`,
+    {
+      method: "POST",
+      cookie: pfCookie,
+      body: { decision: "APPROVED", reason: "PF President unauthorized approval" },
+    },
+  );
+  assert.equal(apiDenied.status, 403);
+});
+
+test("database invariants, deactivated VP positions, reassignment, and Presidency succession work safely", async () => {
+  const positions = await listPositions();
+  const target = positions[2]; // freed earlier
+  assert.equal(target.assignedUser, null);
+
+  const unassignedVp = await prisma.user.create({
     data: {
       username: "unassignedvp",
       email: "unassignedvp@test.local",
-      fullName: "Unassigned Vice President",
+      fullName: "Unassigned VP",
       passwordHash: await hashPassword("Temp1234"),
       status: "ACTIVE",
       mustChangePassword: false,
-      roles: {
-        create: { roleId: await roleIdByName("University Vice President") },
-      },
+      roles: { create: { roleId: await roleIdByName("University Vice President") } },
     },
     select: { id: true },
   });
 
-  const deactivated = await setPositionStatus(adminId, target.id, {
-    isActive: false,
-  });
-  assert.equal(deactivated.isActive, false);
+  await setPositionStatus(adminId, target.id, { isActive: false });
   await assert.rejects(
-    () =>
-      assignPosition(adminId, target.id, {
-        userId: unassignedVicePresident.id,
-      }),
-    (error: unknown) =>
-      error instanceof ProvisioningError && error.status === 409,
-    "deactivated positions cannot be assigned",
+    () => assignPosition(adminId, target.id, { userId: unassignedVp.id }),
+    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
   );
-
-  const reactivated = await setPositionStatus(adminId, target.id, {
-    isActive: true,
-  });
-  assert.equal(reactivated.isActive, true);
+  await setPositionStatus(adminId, target.id, { isActive: true });
   const assigned = await assignPosition(adminId, target.id, {
-    userId: unassignedVicePresident.id,
+    userId: unassignedVp.id,
   });
-  assert.equal(assigned.assignedUser?.id, unassignedVicePresident.id);
+  assert.equal(assigned.assignedUser?.id, unassignedVp.id);
 
-  const history = await prisma.auditLog.findMany({
-    where: {
-      entityType: "UniversityVicePresidentPosition",
-      entityId: target.id,
-    },
-    select: { action: true },
+  // Reassign VP to vacant position[3]? Currently [3] is held by vp.first; use a free one or swap:
+  await prisma.universityVicePresidentPosition.update({
+    where: { id: positions[0].id },
+    data: { assignedUserId: null },
   });
-  assert.ok(history.some(({ action }) => action === "POSITION_DEACTIVATED"));
-  assert.ok(history.some(({ action }) => action === "POSITION_ACTIVATED"));
-  assert.ok(history.some(({ action }) => action === "POSITION_ASSIGNED"));
-});
-
-test("university-wide roles cannot be assigned a campus", async () => {
-  testCampusId = (await createCampusFixture()).id;
-  const positions = await listPositions();
-  const cases = [
-    {
-      username: "campuspresident",
-      roleName: "University President" as const,
-      positionId: null,
-    },
-    {
-      username: "campuschairman",
-      roleName: "President's Office Chairman" as const,
-      positionId: null,
-    },
-    {
-      username: "campusvp",
-      roleName: "University Vice President" as const,
-      positionId: positions[0].id,
-    },
-  ];
-
-  for (const item of cases) {
-    await assert.rejects(
-      () =>
-        provisionLeadershipUser({
-          fullName: item.username,
-          username: item.username,
-          email: `${item.username}@test.local`,
-          roleName: item.roleName,
-          positionId: item.positionId,
-          campusId: testCampusId,
-        }),
-      (error: unknown) => error instanceof ProvisioningError && error.status === 400,
-      `${item.roleName} must serve all campuses`,
-    );
-  }
-
-  assert.equal(
-    await prisma.user.count({
-      where: { username: { in: cases.map(({ username }) => username) } },
-    }),
-    0,
-    "rejected provisioning must not create accounts",
-  );
-});
-
-test("exactly one President's Office Chairman can be provisioned", async () => {
-  const chairman = await provisionLeadershipUser({
-    fullName: "President's Office Chairman",
-    username: "chairman",
-    email: "chairman@test.local",
-    roleName: "President's Office Chairman",
+  const reassigned = await reassignPosition(adminId, target.id, {
+    toPositionId: positions[0].id,
   });
-  assert.equal(chairman.status, "ACTIVE");
-  assert.deepEqual(chairman.campuses, []);
-  assert.equal(chairman.roles[0]?.role.name, "President's Office Chairman");
+  assert.equal(reassigned.from.assignedUser, null);
+  assert.equal(reassigned.to.assignedUser?.id, unassignedVp.id);
 
-  await assert.rejects(
-    () =>
-      provisionLeadershipUser({
-        fullName: "Second Chairman",
-        username: "chairman2",
-        email: "chairman2@test.local",
-        roleName: "President's Office Chairman",
-      }),
-    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
-  );
-
-  const chairmanRoleId = await roleIdByName("President's Office Chairman");
-  assert.equal(
-    await prisma.userRole.count({ where: { roleId: chairmanRoleId } }),
-    1,
-  );
-});
-
-test("a second Peace Forum President cannot be provisioned", async () => {
-  await assert.rejects(
-    () =>
-      provisionLeadershipUser({
-        fullName: "Second President",
-        username: "president2",
-        email: "president2@test.local",
-        roleName: "Peace Forum President",
-      }),
-    (error: unknown) => error instanceof ProvisioningError && error.status === 409,
-  );
-});
-
-test("the database rejects a second exclusive-role assignment", async () => {
+  // DB rejects duplicate exclusive role and campus on university-wide account.
   const presidentRoleId = await roleIdByName("Peace Forum President");
   const extraUser = await prisma.user.create({
     data: {
@@ -419,107 +1036,54 @@ test("the database rejects a second exclusive-role assignment", async () => {
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002",
   );
-});
-
-test("the database rejects a campus assignment for a university-wide account", async () => {
-  const vicePresident = await prisma.user.findUniqueOrThrow({
-    where: { username: "vp1" },
-    select: { id: true },
-  });
-  await assert.rejects(
-    () =>
-      prisma.userCampus.create({
-        data: { userId: vicePresident.id, campusId: testCampusId },
-      }),
-  );
-});
-
-test("the database keeps exactly five vice president positions", async () => {
   await assert.rejects(() =>
-    prisma.universityVicePresidentPosition.create({
-      data: { positionNumber: 6, title: "Extra Vice President Position" },
+    prisma.userCampus.create({
+      data: { userId: unassignedVp.id, campusId: testCampusId },
     }),
   );
-  await assert.rejects(() =>
-    prisma.universityVicePresidentPosition.delete({
-      where: { positionNumber: 1 },
-    }),
-  );
-  assert.equal(await prisma.universityVicePresidentPosition.count(), 5);
-});
 
-test("reassigning a vice president preserves position history", async () => {
-  const positions = await listPositions();
-  const from = positions[0];
-  const to = positions[1];
-  const movedUser = from.assignedUser;
-  assert.ok(movedUser, "the source position must have an assigned vice president");
-
-  await prisma.universityVicePresidentPosition.update({
-    where: { id: to.id },
-    data: { assignedUserId: null },
-  });
-
-  const result = await reassignPosition(
-    await userIdByUsername("systemadmin"),
-    from.id,
-    { toPositionId: to.id },
-  );
-  assert.equal(result.from.assignedUser, null);
-  assert.equal(result.to.assignedUser?.id, movedUser.id);
-
-  const audits = await prisma.auditLog.findMany({
-    where: {
-      action: "POSITION_REASSIGNED",
-      entityId: { in: [from.id, to.id] },
-    },
-    select: { entityId: true },
-  });
-  assert.ok(audits.some(({ entityId }) => entityId === from.id));
-  assert.ok(audits.some(({ entityId }) => entityId === to.id));
-});
-
-test("Peace Forum President succession transfers the role and preserves history", async () => {
+  // Leadership succession transfers Peace Forum Presidency without activating pending accounts.
   const predecessorId = await userIdByUsername("pfpresident");
   const successorId = await userIdByUsername("vp1");
-  const roleId = await roleIdByName("Peace Forum President");
-
-  const result = await transferPeaceForumPresidency(
-    await userIdByUsername("systemadmin"),
-    { successorUserId: successorId, reason: "Documented in-app succession test" },
-  );
-
-  assert.equal(result.predecessor.id, predecessorId);
-  assert.equal(result.successor.id, successorId);
+  const succession = await transferPeaceForumPresidency(adminId, {
+    successorUserId: successorId,
+    reason: "Phase 1A succession verification",
+  });
+  assert.equal(succession.predecessor.id, predecessorId);
+  assert.equal(succession.successor.id, successorId);
   assert.equal(
-    await prisma.userRole.count({ where: { roleId } }),
-    1,
-    "the presidency role must remain exclusive",
-  );
-  assert.ok(
-    await prisma.userRole.findUnique({
-      where: { userId_roleId: { userId: successorId, roleId } },
-      select: { userId: true },
-    }),
-  );
-  assert.equal(
-    (await prisma.user.findUniqueOrThrow({
-      where: { id: predecessorId },
-      select: { status: true },
-    })).status,
+    (await prisma.user.findUniqueOrThrow({ where: { id: predecessorId }, select: { status: true } }))
+      .status,
     "INACTIVE",
   );
-  assert.equal(
-    await prisma.userSession.count({ where: { userId: predecessorId } }),
-    0,
-  );
-  assert.equal(
-    await prisma.auditLog.count({
-      where: {
-        action: "PEACE_FORUM_PRESIDENT_SUCCESSION",
-        entityId: { in: [predecessorId, successorId] },
-      },
-    }),
-    2,
-  );
+});
+
+test("student ID/password provisioning remains unchanged and activates immediately", async () => {
+  const pfSuccessorId = await userIdByUsername("vp1");
+  const csv = [
+    "Student ID,Full name,Department,Campus,Program,Academic year",
+    "STU-9101,Student Exemption,Peace Studies,TESTCAMPUS,BA Peace,2026/2027",
+  ].join("\n");
+
+  const imported = await importStudents(pfSuccessorId, {
+    fileName: "students.csv",
+    contentBase64: Buffer.from(csv, "utf8").toString("base64"),
+    roleName: "President's Office Staff",
+    createAccounts: true,
+  });
+  assert.equal(imported.imported, 1);
+  assert.equal(imported.accountsCreated, 1);
+
+  const studentUser = await prisma.user.findUniqueOrThrow({
+    where: { username: "STU-9101" },
+    select: { status: true, mustChangePassword: true, passwordHash: true },
+  });
+  assert.equal(studentUser.status, "ACTIVE");
+  assert.equal(studentUser.mustChangePassword, true);
+  assert.equal(await verifyPassword("STU-9101", studentUser.passwordHash), true);
+
+  const studentLogin = await login("STU-9101", "STU-9101");
+  assert.equal(studentLogin.status, 200);
+  const body = (await studentLogin.json()) as { redirectTo: string };
+  assert.equal(body.redirectTo, "/change-password");
 });

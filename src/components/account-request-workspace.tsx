@@ -8,10 +8,21 @@ import { RowActionMenu } from "./row-action-menu";
 
 type UserOption = { id: string; name: string };
 type CampusOption = { id: string; name: string; code: string };
+type PositionOption = { id: string; positionNumber: number; title: string };
 type AccountRequestOptions = {
   roles: UserOption[];
   campuses: CampusOption[];
   organizationalUnits: UserOption[];
+  positions?: PositionOption[];
+};
+type RequestDecision = {
+  id: string;
+  action: string;
+  reason: string;
+  previousStatus?: string | null;
+  newStatus?: string | null;
+  createdAt: string;
+  actor: { id: string; username: string; fullName: string };
 };
 type RequestRecord = {
   id: string;
@@ -22,6 +33,8 @@ type RequestRecord = {
   role: UserOption;
   campus: CampusOption | null;
   organizationalUnit: UserOption | null;
+  positionId?: string | null;
+  position?: { id: string; positionNumber: number; title: string; isActive: boolean } | null;
   status:
     | "PENDING_APPROVAL"
     | "APPROVED"
@@ -31,6 +44,7 @@ type RequestRecord = {
   createdAt: string;
   requester: { id: string; username: string; fullName: string; email: string | null };
   approvedUser: { id: string; username: string; status: string } | null;
+  decisions?: RequestDecision[];
 };
 type DirectoryUser = {
   id: string;
@@ -52,6 +66,7 @@ type RequestForm = {
   roleId: string;
   campusId: string;
   organizationalUnitId: string;
+  positionId: string;
 };
 
 const emptyForm: RequestForm = {
@@ -64,7 +79,16 @@ const emptyForm: RequestForm = {
   roleId: "",
   campusId: "",
   organizationalUnitId: "",
+  positionId: "",
 };
+
+const universityWideRoleNames = new Set([
+  "Peace Forum President",
+  "Peace Forum Vice President",
+  "University President",
+  "University Vice President",
+  "President's Office Chairman",
+]);
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -89,6 +113,23 @@ function requestStatus(status: RequestRecord["status"]) {
   return status.replaceAll("_", " ");
 }
 
+function accountStatusSummary(request: RequestRecord) {
+  const accountStatus = request.approvedUser?.status;
+  if (request.status === "PENDING_APPROVAL") {
+    return "Pending President's Office Chairman authorization — cannot sign in until approved.";
+  }
+  if (request.status === "RETURNED_FOR_CORRECTION") {
+    return `${request.decisionReason ?? "Returned for correction."} (Account remains pending authorization.)`;
+  }
+  if (request.status === "REJECTED") {
+    return `${request.decisionReason ?? "Rejected."} (Account rejected; sign-in blocked.)`;
+  }
+  if (accountStatus === "ACTIVE") {
+    return "Account active; first login requires password change.";
+  }
+  return request.decisionReason ?? "Awaiting decision.";
+}
+
 function generatePassword() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";
   const random = new Uint32Array(12);
@@ -100,9 +141,11 @@ export function AccountRequestWorkspace() {
   const [options, setOptions] = useState<AccountRequestOptions>();
   const [requests, setRequests] = useState<RequestRecord[]>([]);
   const [users, setUsers] = useState<DirectoryUser[]>([]);
+  const [directoryVisible, setDirectoryVisible] = useState(true);
   const [form, setForm] = useState<RequestForm>(emptyForm);
   const [editingRequest, setEditingRequest] = useState<string>();
   const [formOpen, setFormOpen] = useState(false);
+  const [historyRequest, setHistoryRequest] = useState<RequestRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -122,21 +165,32 @@ export function AccountRequestWorkspace() {
   );
   const selectedRole = options?.roles.find((role) => role.id === form.roleId);
   const requiresUnit = Boolean(selectedRole && unitRoles.has(selectedRole.name));
+  const requiresPosition = selectedRole?.name === "University Vice President";
+  const universityWide = Boolean(
+    selectedRole && universityWideRoleNames.has(selectedRole.name),
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [requestResult, directoryResult, requestOptions] = await Promise.all([
+      const [requestResult, requestOptions, directoryResponse] = await Promise.all([
         requestJson<{ requests: RequestRecord[] }>("/api/account-requests"),
-        requestJson<{ users: DirectoryUser[] }>(
-          "/api/user-directory?page=1&pageSize=100",
-        ),
         requestJson<AccountRequestOptions>("/api/account-requests/options"),
+        fetch("/api/user-directory?page=1&pageSize=100", { cache: "no-store" }),
       ]);
       setRequests(requestResult.requests);
-      setUsers(directoryResult.users);
       setOptions(requestOptions);
+      if (directoryResponse.ok) {
+        const directoryData = (await directoryResponse.json()) as {
+          users: DirectoryUser[];
+        };
+        setUsers(directoryData.users);
+        setDirectoryVisible(true);
+      } else {
+        setUsers([]);
+        setDirectoryVisible(false);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load account information.");
     } finally {
@@ -150,8 +204,16 @@ export function AccountRequestWorkspace() {
   }, [load]);
 
   function startCreate() {
+    const firstRole = options?.roles[0];
+    const unit = firstRole
+      ? options?.organizationalUnits.find((item) => item.name === firstRole.name)
+      : undefined;
     setEditingRequest(undefined);
-    setForm({ ...emptyForm, roleId: options?.roles[0]?.id ?? "" });
+    setForm({
+      ...emptyForm,
+      roleId: firstRole?.id ?? "",
+      organizationalUnitId: unit?.id ?? "",
+    });
     setError("");
     setNotice("");
     setFormOpen(true);
@@ -168,6 +230,7 @@ export function AccountRequestWorkspace() {
       roleId: request.role.id,
       campusId: request.campus?.id ?? "",
       organizationalUnitId: request.organizationalUnit?.id ?? "",
+      positionId: request.positionId ?? request.position?.id ?? "",
     });
     setError("");
     setFormOpen(true);
@@ -194,8 +257,9 @@ export function AccountRequestWorkspace() {
         phoneNumber: form.phoneNumber,
         password: form.password,
         roleId: form.roleId,
-        campusId: form.campusId || null,
-        organizationalUnitId: form.organizationalUnitId || null,
+        campusId: universityWide ? null : form.campusId || null,
+        organizationalUnitId: requiresUnit ? form.organizationalUnitId || null : null,
+        positionId: requiresPosition ? form.positionId || null : null,
         mustChangePassword: true,
       };
       await requestJson(
@@ -210,8 +274,8 @@ export function AccountRequestWorkspace() {
       setFormOpen(false);
       setNotice(
         editingRequest
-          ? "The corrected account request was resubmitted for approval."
-          : "Account request submitted. The account remains inactive until approved.",
+          ? "The corrected account request was resubmitted for President's Office Chairman authorization."
+          : "Account request submitted. The account remains pending until authorized by the President's Office Chairman.",
       );
       await load();
     } catch (cause) {
@@ -226,7 +290,10 @@ export function AccountRequestWorkspace() {
       <div className="dashboard-welcome user-management-heading">
         <div>
           <h1 id="account-requests-title">Account Requests</h1>
-          <p>Submit accounts for Peace Forum President approval and track decisions.</p>
+          <p>
+            Submit pending account requests for President&apos;s Office Chairman
+            authorization and track decisions.
+          </p>
         </div>
         <button className="user-primary-button" type="button" onClick={startCreate}>
           <UserPlus size={16} aria-hidden="true" />
@@ -249,7 +316,7 @@ export function AccountRequestWorkspace() {
               <thead>
                 <tr>
                   <th scope="col">Proposed account</th>
-                  <th scope="col">Role</th>
+                  <th scope="col">Role / position</th>
                   <th scope="col">Campus / unit</th>
                   <th scope="col">Status</th>
                   <th scope="col">Submitted</th>
@@ -263,30 +330,48 @@ export function AccountRequestWorkspace() {
                       <strong>{request.fullName}</strong>
                       <span className="user-table-secondary">@{request.username} · {request.email}</span>
                     </td>
-                    <td>{request.role.name}</td>
                     <td>
-                      {request.campus?.name ?? "—"}
+                      {request.role.name}
+                      {request.position ? (
+                        <span className="user-table-secondary">{request.position.title}</span>
+                      ) : null}
+                    </td>
+                    <td>
+                      {request.campus?.name ?? "All Campuses / —"}
                       {request.organizationalUnit ? (
                         <span className="user-table-secondary">{request.organizationalUnit.name}</span>
                       ) : null}
                     </td>
-                    <td><span className={`user-status user-status-${request.status.toLocaleLowerCase("en-US")}`}>{requestStatus(request.status)}</span></td>
+                    <td>
+                      <span className={`user-status user-status-${request.status.toLocaleLowerCase("en-US")}`}>
+                        {requestStatus(request.status)}
+                      </span>
+                      {request.approvedUser ? (
+                        <span className="user-table-secondary">
+                          Account: {request.approvedUser.status.replaceAll("_", " ")}
+                        </span>
+                      ) : null}
+                    </td>
                     <td>{new Date(request.createdAt).toLocaleString()}</td>
                     <td>
-                      {request.decisionReason ?? (request.approvedUser
-                        ? "Account active; first login requires password change."
-                        : "Awaiting decision.")}
-                      {request.status === "RETURNED_FOR_CORRECTION" ? (
-                        <RowActionMenu
-                          label={`${request.fullName} account request`}
-                          actions={[
-                            {
-                              label: "Correct and resubmit",
-                              onSelect: () => startCorrection(request),
-                            },
-                          ]}
-                        />
-                      ) : null}
+                      <span>{accountStatusSummary(request)}</span>
+                      <RowActionMenu
+                        label={`${request.fullName} account request`}
+                        actions={[
+                          {
+                            label: "View authorization history",
+                            onSelect: () => setHistoryRequest(request),
+                          },
+                          ...(request.status === "RETURNED_FOR_CORRECTION"
+                            ? [
+                                {
+                                  label: "Correct and resubmit",
+                                  onSelect: () => startCorrection(request),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -296,39 +381,86 @@ export function AccountRequestWorkspace() {
         )}
       </section>
 
-      <section className="user-list-card" aria-label="Approved account directory">
-        <h2 className="user-history-title">Approved account directory</h2>
-        {loading ? (
-          <p className="user-table-message">Loading approved accounts…</p>
-        ) : users.length === 0 ? (
-          <p className="user-table-message">No approved accounts are available in your authorized scope.</p>
-        ) : (
-          <div className="user-table-wrap">
-            <table className="user-table">
-              <thead>
-                <tr>
-                  <th scope="col">Name / username</th>
-                  <th scope="col">Email</th>
-                  <th scope="col">Role</th>
-                  <th scope="col">Campus</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((user) => (
-                  <tr key={user.id}>
-                    <td><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></td>
-                    <td>{user.email ?? "—"}</td>
-                    <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
-                    <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
-                    <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
+      {directoryVisible ? (
+        <section className="user-list-card" aria-label="Approved account directory">
+          <h2 className="user-history-title">Approved account directory</h2>
+          {loading ? (
+            <p className="user-table-message">Loading approved accounts…</p>
+          ) : users.length === 0 ? (
+            <p className="user-table-message">No approved accounts are available in your authorized scope.</p>
+          ) : (
+            <div className="user-table-wrap">
+              <table className="user-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Name / username</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Campus</th>
+                    <th scope="col">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody>
+                  {users.map((user) => (
+                    <tr key={user.id}>
+                      <td><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></td>
+                      <td>{user.email ?? "—"}</td>
+                      <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
+                      <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
+                      <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {historyRequest ? (
+        <div className="user-dialog-backdrop" onMouseDown={() => setHistoryRequest(null)}>
+          <section
+            className="user-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="account-request-history-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header className="user-dialog-header">
+              <h2 id="account-request-history-title">Authorization history</h2>
+              <button type="button" className="user-icon-button" onClick={() => setHistoryRequest(null)} aria-label="Close dialog">×</button>
+            </header>
+            <div className="user-detail-content">
+              <dl className="user-detail-grid">
+                <div><dt>Full name</dt><dd>{historyRequest.fullName}</dd></div>
+                <div><dt>Username</dt><dd>@{historyRequest.username}</dd></div>
+                <div><dt>Role</dt><dd>{historyRequest.role.name}</dd></div>
+                <div><dt>Position</dt><dd>{historyRequest.position?.title ?? "—"}</dd></div>
+                <div><dt>Request status</dt><dd>{requestStatus(historyRequest.status)}</dd></div>
+                <div><dt>Account status</dt><dd>{historyRequest.approvedUser?.status.replaceAll("_", " ") ?? "—"}</dd></div>
+              </dl>
+              <h3 className="user-history-title">Decisions</h3>
+              {!historyRequest.decisions || historyRequest.decisions.length === 0 ? (
+                <p className="user-empty-history">No decisions recorded yet.</p>
+              ) : (
+                <ol className="user-history-list">
+                  {historyRequest.decisions.map((decision) => (
+                    <li key={decision.id}>
+                      <strong>{decision.action.replaceAll("_", " ")}</strong>
+                      <span>{decision.actor.fullName} (@{decision.actor.username})</span>
+                      {decision.previousStatus || decision.newStatus ? (
+                        <span>{decision.previousStatus ?? "NEW"} → {decision.newStatus ?? "—"}</span>
+                      ) : null}
+                      <time dateTime={decision.createdAt}>{new Date(decision.createdAt).toLocaleString()}</time>
+                      <p>{decision.reason}</p>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       {formOpen ? (
         <div className="user-dialog-backdrop" onMouseDown={() => setFormOpen(false)}>
@@ -344,6 +476,9 @@ export function AccountRequestWorkspace() {
               <button type="button" className="user-icon-button" onClick={() => setFormOpen(false)} aria-label="Close dialog">×</button>
             </header>
             <form className="user-form" onSubmit={submit}>
+              <p className="user-dialog-copy">
+                Pending accounts cannot sign in or receive roles until authorized by the President&apos;s Office Chairman.
+              </p>
               <div className="user-form-grid">
                 <label>Full name<input required minLength={2} maxLength={160} value={form.fullName} onChange={(event) => setField("fullName", event.target.value)} autoComplete="name" /></label>
                 <label>Username<input required minLength={3} maxLength={64} pattern="(?:[A-Za-z0-9._]|-)+" value={form.username} onChange={(event) => setField("username", event.target.value)} autoComplete="username" /><span className="user-field-hint">3–64 characters; use letters, numbers, periods, underscores, or hyphens.</span></label>
@@ -355,8 +490,40 @@ export function AccountRequestWorkspace() {
                   const unit = options?.organizationalUnits.find((item) => item.name === roleName);
                   setField("roleId", roleId);
                   setField("organizationalUnitId", unit?.id ?? "");
+                  setField("positionId", "");
+                  if (roleName && universityWideRoleNames.has(roleName)) {
+                    setField("campusId", "");
+                  }
                 }}><option value="">Select a role</option>{options?.roles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
-                <label>Campus assignment{requiresUnit ? <span className="user-required-note">Required for this role</span> : null}<select required={requiresUnit} value={form.campusId} onChange={(event) => setField("campusId", event.target.value)}><option value="">No campus assignment</option>{options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name} ({campus.code})</option>)}</select></label>
+                {requiresPosition ? (
+                  <label>
+                    University Vice President position
+                    <span className="user-required-note">Required · assigned upon Chairman authorization</span>
+                    <select required value={form.positionId} onChange={(event) => setField("positionId", event.target.value)}>
+                      <option value="">Select a position</option>
+                      {options?.positions?.map((position) => (
+                        <option value={position.id} key={position.id}>{position.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                <label>
+                  Campus assignment
+                  {universityWide ? (
+                    <>
+                      <span className="user-required-note">This role serves all campuses</span>
+                      <select disabled value=""><option value="">All Campuses</option></select>
+                    </>
+                  ) : (
+                    <>
+                      {requiresUnit ? <span className="user-required-note">Required for this role</span> : null}
+                      <select required={requiresUnit} value={form.campusId} onChange={(event) => setField("campusId", event.target.value)}>
+                        <option value="">No campus assignment</option>
+                        {options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name} ({campus.code})</option>)}
+                      </select>
+                    </>
+                  )}
+                </label>
                 {requiresUnit ? (
                   <label>Organizational unit<select required value={form.organizationalUnitId} onChange={(event) => setField("organizationalUnitId", event.target.value)}><option value="">Select a unit</option>{options?.organizationalUnits.map((unit) => <option value={unit.id} key={unit.id}>{unit.name}</option>)}</select></label>
                 ) : null}
