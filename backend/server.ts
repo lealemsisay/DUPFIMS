@@ -10,13 +10,14 @@ import express, {
   type Response,
 } from "express";
 import { config } from "dotenv";
+import { z } from "zod";
 import { hashPassword, verifyPassword } from "../src/lib/password";
 import { createAuditRouter } from "./audit/audit-routes";
 import { startAuditRetentionSweeper } from "./audit/archiving";
 import { createRolePermissionsRouter } from "./roles/role-permissions-routes";
 import { getDashboardMetrics } from "../src/lib/services/dashboard";
 import { loginSchema, changePasswordSchema } from "../src/lib/validations/auth";
-import { prisma } from "./prisma";
+import { isMockDatabaseActive, prisma } from "./prisma";
 import {
   createUserDirectoryRouter,
   createUserRouter,
@@ -74,19 +75,37 @@ function getCookie(request: Request, name: string) {
   return undefined;
 }
 
-function setSessionCookie(response: Response, token: string) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  response.setHeader(
-    "Set-Cookie",
-    `${sessionCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${sessionDurationMs / 1000}${secure}`,
+function isHttpsRequest(request: Request) {
+  const forwardedProto = request.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const origin = request.get("origin") ?? "";
+  return (
+    request.secure ||
+    forwardedProto === "https" ||
+    origin.startsWith("https://")
   );
 }
 
-function clearSessionCookie(response: Response) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+function setSessionCookie(request: Request, response: Response, token: string) {
+  const sameSiteAndSecure = isHttpsRequest(request)
+    ? "; SameSite=None; Secure; Partitioned"
+    : process.env.NODE_ENV === "production"
+      ? "; SameSite=Lax; Secure"
+      : "; SameSite=Lax";
   response.setHeader(
     "Set-Cookie",
-    `${sessionCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
+    `${sessionCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly${sameSiteAndSecure}; Max-Age=${sessionDurationMs / 1000}`,
+  );
+}
+
+function clearSessionCookie(request: Request, response: Response) {
+  const sameSiteAndSecure = isHttpsRequest(request)
+    ? "; SameSite=None; Secure; Partitioned"
+    : process.env.NODE_ENV === "production"
+      ? "; SameSite=Lax; Secure"
+      : "; SameSite=Lax";
+  response.setHeader(
+    "Set-Cookie",
+    `${sessionCookieName}=; Path=/; HttpOnly${sameSiteAndSecure}; Max-Age=0`,
   );
 }
 
@@ -95,11 +114,40 @@ function requireSameOrigin(
   response: Response,
   next: NextFunction,
 ) {
-  if (!frontendOrigins.has(request.get("origin") ?? "")) {
+  const origin = request.get("origin") ?? "";
+  if (!origin) {
     response.status(403).json({ error: "Forbidden." });
     return;
   }
-  next();
+  if (frontendOrigins.has(origin)) {
+    next();
+    return;
+  }
+  try {
+    const originUrl = new URL(origin);
+    if (process.env.APP_URL) {
+      try {
+        if (originUrl.origin === new URL(process.env.APP_URL).origin) {
+          next();
+          return;
+        }
+      } catch {
+        // Ignore invalid APP_URL
+      }
+    }
+    const forwardedHost = request.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const requestHost = request.get("host")?.trim();
+    if (
+      (forwardedHost && originUrl.host === forwardedHost) ||
+      (requestHost && originUrl.host === requestHost)
+    ) {
+      next();
+      return;
+    }
+  } catch {
+    // Fall through to 403
+  }
+  response.status(403).json({ error: "Forbidden." });
 }
 
 async function requireSession(
@@ -125,6 +173,7 @@ async function requireSession(
             fullName: true,
             status: true,
             mustChangePassword: true,
+            profilePhotoUpdatedAt: true,
             roles: {
               select: {
                 role: {
@@ -146,7 +195,7 @@ async function requireSession(
       if (session) {
         await prisma.userSession.delete({ where: { id: session.id } });
       }
-      clearSessionCookie(response);
+      clearSessionCookie(request, response);
       response.status(401).json({ error: "Authentication is required." });
       return;
     }
@@ -158,6 +207,7 @@ async function requireSession(
       email: session.user.email,
       fullName: session.user.fullName,
       mustChangePassword: session.user.mustChangePassword,
+      photoUpdatedAt: session.user.profilePhotoUpdatedAt ?? null,
       roles: session.user.roles.map(({ role }) => ({
         name: role.name,
         permissions: role.permissions.map(({ permission }) => permission.key),
@@ -237,16 +287,186 @@ async function requireCustomFields(
   }
 }
 
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  message: string;
+}) {
+  const hits = new Map<string, number[]>();
+  const effectiveMax = process.env.NODE_ENV === "test" ? options.max * 25 : options.max;
+
+  return (request: Request, response: Response, next: NextFunction) => {
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+    const key = request.ip || request.socket.remoteAddress || "unknown";
+
+    if (hits.size > 10_000) {
+      hits.clear();
+    }
+
+    const timestamps = (hits.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (timestamps.length >= effectiveMax) {
+      response.setHeader("Retry-After", String(Math.ceil(options.windowMs / 1000)));
+      response.status(429).json({ error: options.message });
+      return;
+    }
+
+    timestamps.push(now);
+    hits.set(key, timestamps);
+    next();
+  };
+}
+
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: "Too many sign-in attempts. Please wait a few minutes and try again.",
+});
+
+const passwordResetRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: "Too many password reset requests. Please wait a few minutes and try again.",
+});
+
+const publicReportRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: "Too many report submissions from this connection. Please try again shortly.",
+});
+
+const demoSetupRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: "Too many setup attempts. Please wait a few minutes and try again.",
+});
+
+const demoClaimSchema = z.object({
+  username: z.string().trim().min(1).max(64),
+  password: z
+    .string()
+    .min(6, "Use at least 6 characters for your password.")
+    .max(12, "Password must be no more than 12 characters.")
+    .refine(
+      (value) => new TextEncoder().encode(value).length <= 72,
+      "Password must be no more than 72 bytes.",
+    ),
+});
+
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
-app.use(express.json({ limit: "40mb" }));
+
+const largeJsonParser = express.json({ limit: "40mb" });
+const defaultJsonParser = express.json({ limit: "2mb" });
+
+app.use(
+  ["/api/cases", "/api/messaging", "/api/custom-fields", "/api/profile", "/api/students"],
+  largeJsonParser,
+);
+app.use(defaultJsonParser);
 
 app.get("/api/health", (_request, response) => {
   response.json({ ok: true });
 });
 
+app.get("/api/auth/demo-setup", async (_request, response, next) => {
+  if (!isMockDatabaseActive()) {
+    response.status(404).json({ error: "Not found." });
+    return;
+  }
+  try {
+    const users = await prisma.user.findMany({
+      where: { passwordHash: "", status: "ACTIVE" },
+      select: {
+        username: true,
+        fullName: true,
+        roles: {
+          select: {
+            role: {
+              select: { name: true, description: true },
+            },
+          },
+        },
+      },
+      orderBy: { username: "asc" },
+    });
+    response.setHeader("Cache-Control", "no-store");
+    response.json({
+      mockMode: true,
+      unclaimedAccounts: users.map((u) => ({
+        username: u.username,
+        fullName: u.fullName,
+        roleName: u.roles[0]?.role.name ?? u.fullName,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post(
+  "/api/auth/demo-setup",
+  requireSameOrigin,
+  demoSetupRateLimiter,
+  async (request, response, next) => {
+    if (!isMockDatabaseActive()) {
+      response.status(404).json({ error: "Not found." });
+      return;
+    }
+    const parsed = demoClaimSchema.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({
+        error: parsed.error.issues[0]?.message ?? "Invalid actor setup request.",
+      });
+      return;
+    }
+    try {
+      const target = await prisma.user.findUnique({
+        where: { username: parsed.data.username },
+        select: { id: true, username: true, passwordHash: true, status: true },
+      });
+      if (!target || target.status !== "ACTIVE") {
+        response.status(404).json({ error: "Actor account not found." });
+        return;
+      }
+      if (target.passwordHash !== "") {
+        response.status(409).json({
+          error: "This actor account is already configured. Sign in with its password.",
+        });
+        return;
+      }
+      const hashed = await hashPassword(parsed.data.password);
+      const updated = await prisma.user.updateMany({
+        where: { id: target.id, passwordHash: "", status: "ACTIVE" },
+        data: { passwordHash: hashed, mustChangePassword: false },
+      });
+      if (updated.count !== 1) {
+        response.status(409).json({
+          error: "This actor account was already configured. Sign in with its password.",
+        });
+        return;
+      }
+      await prisma.auditLog.create({
+        data: {
+          actorId: target.id,
+          action: "DEMO_ACCOUNT_CLAIMED",
+          entityType: "User",
+          entityId: target.id,
+          detail: { username: target.username },
+        },
+      });
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ ok: true, username: target.username });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
 app.post(
   "/api/auth/login",
   requireSameOrigin,
+  loginRateLimiter,
   async (request, response, next) => {
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -332,7 +552,7 @@ app.post(
           expiresAt: new Date(Date.now() + sessionDurationMs),
         },
       });
-      setSessionCookie(response, token);
+      setSessionCookie(request, response, token);
       const redirectTo = user.mustChangePassword
         ? "/change-password"
         : (await hasPendingRequiredFields(user.id))
@@ -349,6 +569,7 @@ app.post(
 app.post(
   "/api/auth/reset-password",
   requireSameOrigin,
+  passwordResetRateLimiter,
   async (request, response, next) => {
     const parsed = passwordResetRedeemSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -390,7 +611,7 @@ app.post(
           where: { id: request.sessionId },
         });
       }
-      clearSessionCookie(response);
+      clearSessionCookie(request, response);
       response.setHeader("Cache-Control", "no-store");
       response.json({ ok: true });
     } catch (error) {
@@ -421,7 +642,7 @@ app.post(
         });
         return result.count;
       });
-      clearSessionCookie(response);
+      clearSessionCookie(request, response);
       response.setHeader("Cache-Control", "no-store");
       response.json({ ok: true, revokedSessions });
     } catch (error) {
@@ -444,6 +665,8 @@ app.get("/api/auth/session", requireSession, async (request, response, next) => 
         name: request.authenticatedUser?.fullName,
         mustChangePassword: request.authenticatedUser?.mustChangePassword,
         customFieldsPending,
+        hasPhoto: Boolean(request.authenticatedUser?.photoUpdatedAt),
+        photoUpdatedAt: request.authenticatedUser?.photoUpdatedAt?.toISOString() ?? null,
         roles: request.authenticatedUser?.roles.map(({ name }) => name) ?? [],
         permissions: [
           ...new Set(
@@ -481,7 +704,7 @@ app.post(
         select: { passwordHash: true, status: true },
       });
       if (!user || user.status !== "ACTIVE") {
-        clearSessionCookie(response);
+        clearSessionCookie(request, response);
         response.status(401).json({ error: "Authentication is required." });
         return;
       }
@@ -601,6 +824,7 @@ app.use(
     requireSession,
     requirePasswordChanged,
     requireSameOrigin,
+    rateLimitPublicReport: publicReportRateLimiter,
   }),
 );
 
@@ -717,12 +941,29 @@ app.use(
 
 export { app };
 
-if (process.env.NODE_ENV !== "test") {
+const globalForBackend = globalThis as unknown as {
+  dupfimsBackendStarted?: boolean;
+};
+
+export function startBackendServer() {
+  if (globalForBackend.dupfimsBackendStarted) {
+    return;
+  }
+  globalForBackend.dupfimsBackendStarted = true;
+
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`DUPFIMS backend API listening on http://127.0.0.1:${port}`);
   });
+  server.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") {
+      console.warn(`Port ${port} already in use; reusing existing backend listener.`);
+    } else {
+      console.error("Backend server error:", error);
+    }
+  });
+
   const outboxTimer = setInterval(() => {
-    void processNotificationOutbox();
+    void processNotificationOutbox().catch(() => {});
   }, 60_000);
   const auditRetentionTimer = startAuditRetentionSweeper();
 
@@ -737,4 +978,11 @@ if (process.env.NODE_ENV !== "test") {
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+}
+
+const invokedDirectly =
+  process.argv[1]?.replace(/\\/g, "/").endsWith("backend/server.ts") ?? false;
+
+if (process.env.NODE_ENV !== "test" && invokedDirectly) {
+  startBackendServer();
 }

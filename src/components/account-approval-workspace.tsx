@@ -241,7 +241,10 @@ export function AccountApprovalWorkspace() {
         )}
       </section>
       <section className="user-list-card" aria-label="Previous account decisions">
-        <h2 className="user-history-title">Previous decisions</h2>
+        <header className="user-section-header">
+          <h2>Previous decisions</h2>
+          <span>{history.length} decision{history.length === 1 ? "" : "s"}</span>
+        </header>
         {loading ? (
           <p className="user-table-message">Loading decision history…</p>
         ) : history.length === 0 ? (

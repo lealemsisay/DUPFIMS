@@ -236,16 +236,21 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
       <section className="user-list-card" aria-label="Information submissions">
-        <div className="user-form" style={{ display: "flex", gap: 12, padding: 12 }}>
-          <input
-            placeholder="Search title, description or ID"
-            value={search}
-            onChange={(event) => {
-              setPage(1);
-              setSearch(event.target.value);
-            }}
-          />
+        <div className="user-filters">
+          <div className="user-search">
+            <input
+              type="search"
+              placeholder="Search title, description or ID"
+              aria-label="Search information submissions"
+              value={search}
+              onChange={(event) => {
+                setPage(1);
+                setSearch(event.target.value);
+              }}
+            />
+          </div>
           <select
+            aria-label="Filter by status"
             value={status}
             onChange={(event) => {
               setPage(1);
@@ -306,10 +311,15 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
             </tbody>
           </table>
         </div>
-        <div className="user-dialog-actions" style={{ padding: 12 }}>
-          <button className="user-secondary-button" type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>Page {page} of {totalPages}</span>
-          <button className="user-secondary-button" type="button" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
+        <div className="user-pagination">
+          <span>
+            {list ? `${list.total} submission${list.total === 1 ? "" : "s"}` : "Information submissions"}
+          </span>
+          <div className="user-pagination-controls">
+            <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+            <span>Page {page} of {totalPages}</span>
+            <button type="button" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
+          </div>
         </div>
       </section>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Pencil, RefreshCw } from "lucide-react";
+import { ArrowLeft, Pencil, RefreshCw, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StudentForm } from "./student-form";
@@ -78,88 +78,108 @@ export function StudentProfile({
       {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
       {student ? (
-        <>
-          <div className="user-list-card">
-            <div className="user-section-header">
-              <h2>Registration details</h2>
-              <span>{formatDate(student.createdAt)}</span>
+        <div className="detail-split-layout">
+          <aside className="detail-summary-card" aria-label="Student summary">
+            <div className="detail-summary-avatar">
+              <UserRound size={42} aria-hidden="true" />
             </div>
-            <dl className="user-detail-grid student-detail-grid">
-              <div><dt>Student ID</dt><dd>{student.studentId}</dd></div>
-              <div><dt>Full name</dt><dd>{student.fullName}</dd></div>
+            <h2 className="detail-summary-name">{student.fullName}</h2>
+            <p className="detail-summary-subtitle">{student.studentId}</p>
+
+            <dl className="detail-summary-rows">
               <div><dt>Sex</dt><dd>{student.sex}</dd></div>
               <div><dt>Phone number</dt><dd>{student.phoneNumber ?? "Not provided"}</dd></div>
               <div><dt>Campus</dt><dd>{student.campus.name} ({student.campus.code})</dd></div>
               <div><dt>Department</dt><dd>{student.department}</dd></div>
               <div><dt>Program</dt><dd>{student.program}</dd></div>
-              <div><dt>Batch</dt><dd>{student.batch ?? "Not provided"}</dd></div>
               <div><dt>Academic year</dt><dd>{student.academicYear}</dd></div>
-              <div><dt>Year of study</dt><dd>{student.yearOfStudy ?? "Not provided"}</dd></div>
-              <div><dt>Block</dt><dd>{student.block ?? "Not provided"}</dd></div>
-              <div><dt>Dormitory</dt><dd>{student.dormitory ?? "Not provided"}</dd></div>
-              <div><dt>Room</dt><dd>{student.room ?? "Not provided"}</dd></div>
               <div><dt>Account</dt><dd>{student.accountUsername ? `@${student.accountUsername}` : "Not provisioned"}</dd></div>
-              <div><dt>Registered by</dt><dd>{student.createdBy?.fullName ?? "System"}</dd></div>
-              <div><dt>Last updated</dt><dd>{formatDate(student.updatedAt)}</dd></div>
             </dl>
-          </div>
+          </aside>
 
-          <div className="user-list-card">
-            <div className="user-section-header">
-              <h2>Change history</h2>
-              <span>{student.history.length} most recent entries</span>
+          <div className="detail-main-stack">
+            <div className="user-list-card">
+              <div className="user-section-header">
+                <h2>Registration details</h2>
+                <span>{formatDate(student.createdAt)}</span>
+              </div>
+              <dl className="user-detail-grid student-detail-grid">
+                <div><dt>Student ID</dt><dd>{student.studentId}</dd></div>
+                <div><dt>Full name</dt><dd>{student.fullName}</dd></div>
+                <div><dt>Sex</dt><dd>{student.sex}</dd></div>
+                <div><dt>Phone number</dt><dd>{student.phoneNumber ?? "Not provided"}</dd></div>
+                <div><dt>Campus</dt><dd>{student.campus.name} ({student.campus.code})</dd></div>
+                <div><dt>Department</dt><dd>{student.department}</dd></div>
+                <div><dt>Program</dt><dd>{student.program}</dd></div>
+                <div><dt>Batch</dt><dd>{student.batch ?? "Not provided"}</dd></div>
+                <div><dt>Academic year</dt><dd>{student.academicYear}</dd></div>
+                <div><dt>Year of study</dt><dd>{student.yearOfStudy ?? "Not provided"}</dd></div>
+                <div><dt>Block</dt><dd>{student.block ?? "Not provided"}</dd></div>
+                <div><dt>Dormitory</dt><dd>{student.dormitory ?? "Not provided"}</dd></div>
+                <div><dt>Room</dt><dd>{student.room ?? "Not provided"}</dd></div>
+                <div><dt>Account</dt><dd>{student.accountUsername ? `@${student.accountUsername}` : "Not provisioned"}</dd></div>
+                <div><dt>Registered by</dt><dd>{student.createdBy?.fullName ?? "System"}</dd></div>
+                <div><dt>Last updated</dt><dd>{formatDate(student.updatedAt)}</dd></div>
+              </dl>
             </div>
-            <div className="user-table-wrap">
-              <table className="user-table">
-                <thead>
-                  <tr><th>When</th><th>Action</th><th>Actor</th><th>Details</th></tr>
-                </thead>
-                <tbody>
-                  {student.history.length === 0 ? (
-                    <tr><td className="user-table-message" colSpan={4}>No history recorded.</td></tr>
-                  ) : (
-                    student.history.map((entry) => (
-                      <tr key={entry.id}>
-                        <td>{formatDate(entry.createdAt)}</td>
-                        <td>{entry.action.replaceAll("_", " ")}</td>
-                        <td>{entry.actor ?? "System"}</td>
-                        <td><code>{JSON.stringify(entry.detail)}</code></td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
 
-          <div className="user-list-card">
-            <div className="user-section-header">
-              <h2>Linked disciplinary cases</h2>
-              <span>{student.cases.length} case(s)</span>
+            <div className="user-list-card">
+              <div className="user-section-header">
+                <h2>Change history</h2>
+                <span>{student.history.length} most recent entries</span>
+              </div>
+              <div className="user-table-wrap">
+                <table className="user-table">
+                  <thead>
+                    <tr><th>When</th><th>Action</th><th>Actor</th><th>Details</th></tr>
+                  </thead>
+                  <tbody>
+                    {student.history.length === 0 ? (
+                      <tr><td className="user-table-message" colSpan={4}>No history recorded.</td></tr>
+                    ) : (
+                      student.history.map((entry) => (
+                        <tr key={entry.id}>
+                          <td>{formatDate(entry.createdAt)}</td>
+                          <td>{entry.action.replaceAll("_", " ")}</td>
+                          <td>{entry.actor ?? "System"}</td>
+                          <td><code>{JSON.stringify(entry.detail)}</code></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div className="user-table-wrap">
-              <table className="user-table">
-                <thead>
-                  <tr><th>Case number</th><th>Status</th><th>Summary</th><th>Opened</th></tr>
-                </thead>
-                <tbody>
-                  {student.cases.length === 0 ? (
-                    <tr><td className="user-table-message" colSpan={4}>No disciplinary cases linked to this student.</td></tr>
-                  ) : (
-                    student.cases.map((item) => (
-                      <tr key={item.id}>
-                        <td><strong>{item.caseNumber}</strong></td>
-                        <td>{item.status.replaceAll("_", " ")}</td>
-                        <td>{item.summary}</td>
-                        <td>{formatDate(item.createdAt)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+
+            <div className="user-list-card">
+              <div className="user-section-header">
+                <h2>Linked disciplinary cases</h2>
+                <span>{student.cases.length} case(s)</span>
+              </div>
+              <div className="user-table-wrap">
+                <table className="user-table">
+                  <thead>
+                    <tr><th>Case number</th><th>Status</th><th>Summary</th><th>Opened</th></tr>
+                  </thead>
+                  <tbody>
+                    {student.cases.length === 0 ? (
+                      <tr><td className="user-table-message" colSpan={4}>No disciplinary cases linked to this student.</td></tr>
+                    ) : (
+                      student.cases.map((item) => (
+                        <tr key={item.id}>
+                          <td><strong>{item.caseNumber}</strong></td>
+                          <td>{item.status.replaceAll("_", " ")}</td>
+                          <td>{item.summary}</td>
+                          <td>{formatDate(item.createdAt)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </>
+        </div>
       ) : null}
 
       {editing && student ? (
