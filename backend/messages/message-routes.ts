@@ -7,7 +7,10 @@ import {
 } from "express";
 import { z, ZodError } from "zod";
 import { prisma } from "../prisma";
-import { enqueueNotification } from "../notifications/notification-repository";
+import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../notifications/notification-repository";
 
 type MessageMiddleware = {
   requireSession: RequestHandler;
@@ -97,13 +100,10 @@ export function createMessageRouter(middleware: MessageMiddleware) {
             where: {
               status: "ACTIVE",
               id: { not: me },
-              roles: {
-                some: {
-                  role: {
-                    permissions: { some: { permission: { key: "messages:read" } } },
-                  },
-                },
-              },
+              AND: [
+                { roles: { none: { role: { name: "System Administrator" } } } },
+                { roles: { some: { role: { permissions: { some: { permission: { key: "messages:read" } } } } } } },
+              ],
             },
             select: {
               id: true,
@@ -186,11 +186,10 @@ export function createMessageRouter(middleware: MessageMiddleware) {
         where: {
           id: input.recipientId,
           status: "ACTIVE",
-          roles: {
-            some: {
-              role: { permissions: { some: { permission: { key: "messages:read" } } } },
-            },
-          },
+          AND: [
+            { roles: { none: { role: { name: "System Administrator" } } } },
+            { roles: { some: { role: { permissions: { some: { permission: { key: "messages:read" } } } } } } },
+          ],
         },
         select: { id: true },
       });
@@ -225,8 +224,15 @@ export function createMessageRouter(middleware: MessageMiddleware) {
           title: "New message",
           message: `${sender.fullName}: ${input.subject}`,
         });
+        await enqueueNotification(tx, {
+          dedupeKey: `message:${message.id}:sent`,
+          recipientId: me,
+          title: "Message sent",
+          message: `Your message "${input.subject}" was sent.`,
+        });
         return message;
       });
+      await processNotificationOutbox();
       response.status(201).json(created);
     }),
   );

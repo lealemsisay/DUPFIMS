@@ -6,15 +6,19 @@ import {
   ChevronRight,
   Clock,
   Download,
+  Eye,
   FileText,
   History,
   Paperclip,
   Search,
+  Send,
   ShieldAlert,
+  Trash2,
   UserCheck,
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -55,14 +59,16 @@ type CaseHistoryEntry = {
 };
 
 type CaseStudent = {
-  id: string;
+  id: string | null;
   studentId: string;
   fullName: string;
   phoneNumber: string | null;
   department: string | null;
+  sex: "MALE" | "FEMALE" | "OTHER" | null;
   block: string | null;
   dormitory: string | null;
   room: string | null;
+  linked: boolean;
 };
 
 type CaseDetail = {
@@ -89,8 +95,28 @@ type CaseDetail = {
   investigators: CaseInvestigator[];
   resolvers: CaseResolverEntry[];
   history: CaseHistoryEntry[];
+  forwards?: CaseForwardEntry[];
   createdAt: string;
   updatedAt: string;
+};
+
+type CaseForwardEntry = {
+  id: string;
+  note: string | null;
+  readAt: string | null;
+  createdAt: string;
+  recipient: { id: string; fullName: string; username: string };
+  forwardedBy: { id: string; fullName: string };
+};
+
+type ForwardRecipient = {
+  id: string;
+  fullName: string;
+  username: string;
+  hasPhoto: boolean;
+  roles: string[];
+  campuses: Array<{ id: string; name: string; code: string }>;
+  position: { id: string; title: string } | null;
 };
 
 type CaseResolverEntry = {
@@ -223,14 +249,33 @@ function StatusBadge({ status }: { status: CaseStatus }) {
 export function CasesDetail({
   caseId,
   canManage,
+  canForward = false,
+  canDelete = false,
 }: {
   caseId: string;
   canManage: boolean;
+  canForward?: boolean;
+  canDelete?: boolean;
 }) {
   const [caseData, setCaseData] = useState<CaseDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [previewEvidence, setPreviewEvidence] = useState<CaseEvidence | null>(null);
+  const autoPreviewed = useRef(false);
+  const router = useRouter();
+
+  // Forwarding / deletion (Peace Forum President only).
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardRecipients, setForwardRecipients] = useState<ForwardRecipient[]>([]);
+  const [selectedForwardIds, setSelectedForwardIds] = useState<string[]>([]);
+  const [forwardNote, setForwardNote] = useState("");
+  const [forwardError, setForwardError] = useState<string>();
+  const [forwarding, setForwarding] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteError, setDeleteError] = useState<string>();
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -249,6 +294,80 @@ export function CasesDetail({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount
     void load();
   }, [load]);
+
+  // Opening a case with attachments automatically shows the first preview.
+  useEffect(() => {
+    if (autoPreviewed.current || !caseData) return;
+    autoPreviewed.current = true;
+    if (caseData.evidence.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time auto-open on case load
+      setPreviewEvidence(caseData.evidence[0]!);
+    }
+  }, [caseData]);
+
+  async function openForward() {
+    setForwardOpen(true);
+    setForwardError(undefined);
+    if (forwardRecipients.length > 0) return;
+    try {
+      const data = await apiJson<{ recipients: ForwardRecipient[] }>("/api/cases/forward-options");
+      setForwardRecipients(data.recipients);
+    } catch (cause) {
+      setForwardError(cause instanceof Error ? cause.message : "Unable to load recipients.");
+    }
+  }
+
+  async function submitForward() {
+    if (selectedForwardIds.length === 0) {
+      setForwardError("Choose at least one recipient.");
+      return;
+    }
+    setForwarding(true);
+    setForwardError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseId}/forward`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipientIds: selectedForwardIds,
+          note: forwardNote.trim() || undefined,
+        }),
+      });
+      setForwardOpen(false);
+      setSelectedForwardIds([]);
+      setForwardNote("");
+      setNotice("Case forwarded to the selected University leadership accounts.");
+      await load();
+    } catch (cause) {
+      setForwardError(cause instanceof Error ? cause.message : "Unable to forward the case.");
+    } finally {
+      setForwarding(false);
+    }
+  }
+
+  async function submitDelete() {
+    if (deleteReason.trim().length < 4) {
+      setDeleteError("Provide a reason of at least four characters.");
+      return;
+    }
+    if (!window.confirm("Delete this disciplinary case? It will be removed from all case lists.")) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseId}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: deleteReason.trim() }),
+      });
+      router.push("/dashboard/cases");
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : "Unable to delete the case.");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -325,8 +444,112 @@ export function CasesDetail({
         <h2 id="case-evidence-heading" className="case-section-heading">
           <Paperclip size={16} aria-hidden="true" /> Evidence ({caseData.evidence.length})
         </h2>
-        <EvidenceTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} />
+        <EvidenceTab caseData={caseData} canManage={canManage} onUpdated={(msg) => { setNotice(msg); void load(); }} onPreview={setPreviewEvidence} />
       </section>
+
+      {canForward || canDelete || (caseData.forwards?.length ?? 0) > 0 ? (
+        <section className="case-section" aria-labelledby="case-forwarding-heading">
+          <h2 id="case-forwarding-heading" className="case-section-heading">
+            <Send size={16} aria-hidden="true" /> Forwarding and record actions
+          </h2>
+
+          {(caseData.forwards?.length ?? 0) > 0 ? (
+            <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 16, marginBottom: 14 }}>
+              <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 700, color: "#344a40" }}>Forwarded to</h3>
+              <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+                {caseData.forwards!.map((forward) => (
+                  <li key={forward.id} style={{ fontSize: 12, color: "var(--muted)" }}>
+                    <strong style={{ color: "#263d35" }}>{forward.recipient.fullName}</strong> (@{forward.recipient.username}) ·{" "}
+                    {formatDateTime(forward.createdAt)} · {forward.readAt ? "Viewed" : "Not yet viewed"}
+                    {forward.note ? <div style={{ marginTop: 2 }}>Note: {forward.note}</div> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {canForward ? (
+            <div style={{ border: "1px solid var(--line)", borderRadius: 5, background: "#fff", padding: 16, marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: "#344a40" }}>Forward case</h3>
+                  <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--muted)" }}>
+                    Share this case with the University President and University Vice Presidents.
+                  </p>
+                </div>
+                <button type="button" className="user-secondary-button" style={{ fontSize: 12 }} onClick={() => void openForward()} aria-expanded={forwardOpen}>
+                  <Send size={13} /> Forward
+                </button>
+              </div>
+              {forwardOpen ? (
+                <div style={{ marginTop: 12 }}>
+                  {forwardError ? <div className="user-alert is-error" style={{ marginBottom: 10 }}>{forwardError}</div> : null}
+                  <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+                    {forwardRecipients.length === 0 ? (
+                      <p style={{ fontSize: 12, color: "var(--muted)", margin: 0 }}>No eligible recipients were found.</p>
+                    ) : forwardRecipients.map((recipient) => (
+                      <label key={recipient.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedForwardIds.includes(recipient.id)}
+                          onChange={() =>
+                            setSelectedForwardIds((current) =>
+                              current.includes(recipient.id)
+                                ? current.filter((id) => id !== recipient.id)
+                                : [...current, recipient.id],
+                            )
+                          }
+                        />
+                        <span>
+                          {recipient.fullName} (@{recipient.username}) · {recipient.roles.join(", ")}
+                          {recipient.position ? ` · ${recipient.position.title}` : ""}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <label style={{ display: "block", marginTop: 10, marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#344a40" }}>Note (optional)</label>
+                  <textarea value={forwardNote} onChange={(e) => setForwardNote(e.target.value)} rows={2} maxLength={1000} style={{ width: "100%", border: "1px solid var(--line)", borderRadius: 4, padding: "8px 10px", fontSize: 13, boxSizing: "border-box", resize: "vertical" }} />
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
+                    <button type="button" className="user-secondary-button" onClick={() => setForwardOpen(false)} disabled={forwarding}>Cancel</button>
+                    <button type="button" className="user-primary-button" onClick={() => void submitForward()} disabled={forwarding}>
+                      {forwarding ? "Forwarding…" : "Forward case"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {canDelete ? (
+            <div style={{ border: "1px solid #f0c9c9", borderRadius: 5, background: "#fff", padding: 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: "#8a1f1f" }}>Delete case</h3>
+                  <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--muted)" }}>
+                    Only the Peace Forum President can delete a case. History is retained for audit.
+                  </p>
+                </div>
+                <button type="button" className="user-secondary-button" style={{ fontSize: 12 }} onClick={() => setDeleteOpen((open) => !open)} aria-expanded={deleteOpen}>
+                  <Trash2 size={13} /> Delete
+                </button>
+              </div>
+              {deleteOpen ? (
+                <div style={{ marginTop: 12 }}>
+                  {deleteError ? <div className="user-alert is-error" style={{ marginBottom: 10 }}>{deleteError}</div> : null}
+                  <label style={{ display: "block", marginBottom: 4, fontSize: 12, fontWeight: 600, color: "#344a40" }}>Reason</label>
+                  <textarea value={deleteReason} onChange={(e) => setDeleteReason(e.target.value)} rows={2} maxLength={500} style={{ width: "100%", border: "1px solid var(--line)", borderRadius: 4, padding: "8px 10px", fontSize: 13, boxSizing: "border-box", resize: "vertical" }} />
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
+                    <button type="button" className="user-secondary-button" onClick={() => setDeleteOpen(false)} disabled={deleting}>Cancel</button>
+                    <button type="button" className="user-primary-button" onClick={() => void submitDelete()} disabled={deleting} style={{ background: "#b91c1c" }}>
+                      {deleting ? "Deleting…" : "Delete case"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="case-section" aria-labelledby="case-history-heading">
         <h2 id="case-history-heading" className="case-section-heading">
@@ -334,6 +557,14 @@ export function CasesDetail({
         </h2>
         <HistoryTab history={caseData.history} />
       </section>
+
+      {previewEvidence ? (
+        <EvidencePreview
+          caseId={caseData.id}
+          evidence={previewEvidence}
+          onClose={() => setPreviewEvidence(null)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -357,9 +588,23 @@ function OverviewTab({
   const [notes, setNotes] = useState(caseData.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
+  const todayInputValue = (() => {
+    const today = new Date();
+    today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+    return today.toISOString().slice(0, 10);
+  })();
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
+    if (incidentDate) {
+      const selected = new Date(`${incidentDate}T00:00:00`);
+      const today = new Date();
+      today.setHours(23, 59, 59, 999);
+      if (selected.getTime() > today.getTime()) {
+        setSaveError("Incident date cannot be in the future.");
+        return;
+      }
+    }
     setSaving(true);
     setSaveError(undefined);
     try {
@@ -419,12 +664,14 @@ function OverviewTab({
           {[
             ["Full Name", caseData.student.fullName],
             ["Student ID", caseData.student.studentId],
+            ["Sex", caseData.student.sex ?? "—"],
             ["Phone", caseData.student.phoneNumber ?? "—"],
             ["Department", caseData.student.department ?? "—"],
             ["Block", caseData.student.block ?? "—"],
             ["Dormitory", caseData.student.dormitory ?? "—"],
             ["Room", caseData.student.room ?? "—"],
             ["Campus", caseData.campus?.name ?? "—"],
+            ["Student record", caseData.student.linked ? "Linked to the student database" : "Stored with this case"],
           ].map(([k, v]) => (
             <div key={k} style={{ display: "contents" }}>
               <dt style={{ ...labelStyle, margin: 0, alignSelf: "center" }}>{k}</dt>
@@ -462,7 +709,7 @@ function OverviewTab({
             </div>
             <div style={{ marginBottom: 12 }}>
               <label style={labelStyle}>Incident Date <span style={{ color: "#c0392b" }}>*</span></label>
-              <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required style={fieldStyle} />
+              <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required max={todayInputValue} style={fieldStyle} />
             </div>
             <div style={{ marginBottom: 12 }}>
               <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
@@ -976,14 +1223,83 @@ function InvestigationTab({
 
 // ─────────────────────────── Evidence Tab ───────────────────────────
 
+function isPreviewable(mimeType: string) {
+  return mimeType.startsWith("image/") || mimeType === "application/pdf";
+}
+
+/** Attachment preview: images and PDFs inline; other types offer download. */
+function EvidencePreview({
+  caseId,
+  evidence,
+  onClose,
+}: {
+  caseId: string;
+  evidence: CaseEvidence;
+  onClose: () => void;
+}) {
+  const href = `/api/cases/${caseId}/evidence/${evidence.id}`;
+  const previewHref = `${href}?preview=1`;
+  return (
+    <div
+      className="evidence-preview-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="evidence-preview-title"
+      onMouseDown={onClose}
+    >
+      <div className="evidence-preview" onMouseDown={(event) => event.stopPropagation()}>
+        <header className="evidence-preview-header">
+          <div>
+            <h2 id="evidence-preview-title">{evidence.fileName}</h2>
+            <span className="user-table-secondary">
+              {formatBytes(evidence.size)} · {evidence.mimeType}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <a className="user-secondary-button" href={href} style={{ textDecoration: "none", fontSize: 12 }}>
+              <Download size={12} /> Download
+            </a>
+            <button type="button" className="user-icon-button" onClick={onClose} aria-label="Close preview">
+              <X size={16} />
+            </button>
+          </div>
+        </header>
+        <div className="evidence-preview-body">
+          {evidence.mimeType.startsWith("image/") ? (
+            // eslint-disable-next-line @next/next/no-img-element -- authenticated evidence stream
+            <img src={href} alt={evidence.fileName} />
+          ) : evidence.mimeType === "application/pdf" ? (
+            <iframe src={previewHref} title={`Preview of ${evidence.fileName}`} />
+          ) : (
+            <div className="evidence-preview-unavailable">
+              <FileText size={30} aria-hidden="true" />
+              <p>This file type cannot be previewed in the browser.</p>
+              <a className="user-secondary-button" href={href} style={{ textDecoration: "none" }}>
+                <Download size={12} /> Download {evidence.fileName}
+              </a>
+            </div>
+          )}
+        </div>
+        <footer className="evidence-preview-footer">
+          <button type="button" className="user-secondary-button" onClick={onClose}>
+            Close preview and view case details
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
 function EvidenceTab({
   caseData,
   canManage,
   onUpdated,
+  onPreview,
 }: {
   caseData: CaseDetail;
   canManage: boolean;
   onUpdated: (msg: string) => void;
+  onPreview: (evidence: CaseEvidence) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pendingFiles, setPendingFiles] = useState<Array<{ file: File; contentBase64: string }>>([]);
@@ -1050,6 +1366,16 @@ function EvidenceTab({
                   {formatBytes(ev.size)} · {ev.mimeType} · uploaded by {ev.uploadedBy?.fullName ?? "—"} on {formatDateTime(ev.createdAt)}
                 </div>
               </div>
+              {isPreviewable(ev.mimeType) ? (
+                <button
+                  type="button"
+                  onClick={() => onPreview(ev)}
+                  className="user-secondary-button"
+                  style={{ fontSize: 12, minHeight: 30, display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  <Eye size={12} /> Preview
+                </button>
+              ) : null}
               <a
                 href={`/api/cases/${caseData.id}/evidence/${ev.id}`}
                 target="_blank"

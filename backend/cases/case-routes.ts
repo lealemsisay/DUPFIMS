@@ -3,20 +3,29 @@ import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import {
   createCase,
+  deleteCase,
+  forwardCase,
   getCase,
   getCaseEvidence,
   listCases,
   listCaseOptions,
+  listForwardedCases,
+  listForwardRecipients,
   lookupInvestigators,
   lookupStudents,
+  matchCaseStudent,
   updateCase,
+  verifyCaseStudent,
 } from "./case-service";
 import { CaseModuleError } from "./case-errors";
 import { getCaseActor, requireCasePermission } from "./case-access";
 import {
   caseQuerySchema,
   createCaseSchema,
+  deleteCaseSchema,
+  forwardCaseSchema,
   studentLookupSchema,
+  studentVerifySchema,
   updateCaseSchema,
 } from "./case-validation";
 
@@ -101,6 +110,28 @@ export function createCaseRouter({
   );
 
   router.get(
+    "/student-verify",
+    run(async (request, response) => {
+      const { studentId } = studentVerifySchema.parse({
+        studentId: (request.query?.studentId as string | undefined)?.trim() ?? "",
+      });
+      response.json({
+        student: await verifyCaseStudent(request.authenticatedUser!.id, studentId),
+      });
+    }),
+  );
+
+  router.get(
+    "/student-match",
+    run(async (request, response) => {
+      const { studentId } = studentVerifySchema.parse({
+        studentId: (request.query?.studentId as string | undefined)?.trim() ?? "",
+      });
+      response.json(await matchCaseStudent(request.authenticatedUser!.id, studentId));
+    }),
+  );
+
+  router.get(
     "/investigator-lookup",
     run(async (request, response) => {
       const { query } = studentLookupSchema.parse({ query: (request.query?.query as string | undefined)?.trim() ?? "" });
@@ -117,6 +148,24 @@ export function createCaseRouter({
   );
 
   router.get(
+    "/forwarded",
+    run(async (request, response) => {
+      response.json({
+        forwards: await listForwardedCases(request.authenticatedUser!.id),
+      });
+    }),
+  );
+
+  router.get(
+    "/forward-options",
+    run(async (request, response) => {
+      response.json({
+        recipients: await listForwardRecipients(request.authenticatedUser!.id),
+      });
+    }),
+  );
+
+  router.get(
     "/:caseId/evidence/:evidenceId",
     run(async (request, response) => {
       const evidence = await getCaseEvidence(
@@ -124,8 +173,14 @@ export function createCaseRouter({
         paramValue(request.params.caseId),
         paramValue(request.params.evidenceId),
       );
+      const previewable =
+        evidence.mimeType.startsWith("image/") || evidence.mimeType === "application/pdf";
+      const wantsPreview = request.query?.preview === "1" || request.query?.preview === "true";
       response.setHeader("Content-Type", evidence.mimeType);
-      response.setHeader("Content-Disposition", `attachment; filename="${safeFileName(evidence.fileName)}"`);
+      response.setHeader(
+        "Content-Disposition",
+        `${wantsPreview && previewable ? "inline" : "attachment"}; filename="${safeFileName(evidence.fileName)}"`,
+      );
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Cache-Control", "no-store");
       response.send(evidence.data);
@@ -164,6 +219,36 @@ export function createCaseRouter({
           input,
         ),
       });
+    }),
+  );
+
+  router.post(
+    "/:caseId/forward",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = forwardCaseSchema.parse(request.body);
+      response.json({
+        ...(await forwardCase(
+          request.authenticatedUser!.id,
+          paramValue(request.params.caseId),
+          input,
+        )),
+      });
+    }),
+  );
+
+  router.delete(
+    "/:caseId",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = deleteCaseSchema.parse(request.body ?? {});
+      response.json(
+        await deleteCase(
+          request.authenticatedUser!.id,
+          paramValue(request.params.caseId),
+          input.reason,
+        ),
+      );
     }),
   );
 

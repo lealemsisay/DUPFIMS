@@ -73,17 +73,17 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
   "University President": [
     "dashboard:read", "student:read", "student:import", "information:read",
     "notifications:read", "messages:read", "messages:send", "messages:broadcast",
-    "reports:read", "audit:read", "profile:contact:read",
+    "reports:read", "audit:read", "users:approve", "profile:contact:read", "case:forwarded:read",
   ],
   "University Vice President": [
     "dashboard:read", "information:read", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "reports:read", "reports:manage",
-    "audit:read", "users:read",
+    "audit:read", "users:read", "case:forwarded:read",
   ],
   "President's Office Chairman": [
     "dashboard:read", "information:read", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "reports:read", "reports:manage",
-    "users:read", "users:request", "users:approve", "audit:read",
+    "users:read", "users:request", "audit:read",
     "profile:contact:read",
   ],
   "President's Office Staff": [

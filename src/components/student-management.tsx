@@ -3,8 +3,6 @@
 import {
   ArrowDown,
   ArrowUp,
-  ChevronLeft,
-  ChevronRight,
   Download,
   Plus,
   RefreshCw,
@@ -12,8 +10,9 @@ import {
   Upload,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
 import { RowActionMenu } from "./row-action-menu";
 import { StudentForm } from "./student-form";
 import type {
@@ -59,6 +58,9 @@ async function fileToBase64(file: File) {
   return btoa(binary);
 }
 
+/** Chunk size for safe incremental loading; every matching record is appended. */
+const CHUNK_SIZE = 10;
+
 export function StudentManagement({
   canManage,
   canImport,
@@ -91,9 +93,10 @@ export function StudentManagement({
     sort: "fullName",
     direction: "asc",
   });
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [page, setPage] = useState(1); // last loaded chunk; accumulate, no paging UI
+  const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [formOpen, setFormOpen] = useState(false);
@@ -108,12 +111,16 @@ export function StudentManagement({
   const [preview, setPreview] = useState<ImportPreview>();
   const [importBusy, setImportBusy] = useState(false);
 
+  const requestSeq = useRef(0);
   const load = useCallback(async () => {
-    setLoading(true);
+    const seq = ++requestSeq.current;
+    const isReset = page === 1;
+    if (isReset) { setLoading(true); setLoadingMore(false); }
+    else { setLoadingMore(true); }
     setError(undefined);
     const params = new URLSearchParams({
       page: String(page),
-      pageSize: String(pageSize),
+      pageSize: String(CHUNK_SIZE),
       sort: filters.sort,
       direction: filters.direction,
     });
@@ -121,18 +128,37 @@ export function StudentManagement({
       if (filters[key]) params.set(key, filters[key]);
     }
     try {
-      setData(await apiJson<StudentListResponse>(`/api/students?${params.toString()}`));
+      const result = await apiJson<StudentListResponse>(`/api/students?${params.toString()}`);
+      if (seq !== requestSeq.current) return;
+      if (isReset) { setData(result); }
+      else {
+        setData((prev) => {
+          const seen = new Set(prev.students.map((s) => s.id));
+          return {
+            ...result,
+            students: [...prev.students, ...result.students.filter((s) => !seen.has(s.id))],
+          };
+        });
+      }
+      setHasMore(page < result.pageCount);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load student records.");
+      if (seq === requestSeq.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to load student records.");
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) { if (isReset) setLoading(false); else setLoadingMore(false); }
     }
-  }, [filters, page, pageSize]);
+  }, [filters, page]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
     return () => window.clearTimeout(timer);
   }, [load]);
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    setPage((current) => current + 1);
+  }, [hasMore, loading, loadingMore]);
 
   useEffect(() => {
     apiJson<StudentOptions>("/api/students/options")
@@ -412,29 +438,13 @@ export function StudentManagement({
           </table>
         </div>
 
-        <div className="user-pagination">
-          <span>
-            {data.total} record{data.total === 1 ? "" : "s"} · page {data.page} of {data.pageCount}
-          </span>
-          <div>
-            <select
-              aria-label="Rows per page"
-              value={pageSize}
-              onChange={(event) => {
-                setPage(1);
-                setPageSize(Number(event.target.value));
-              }}
-            >
-              {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size} / page</option>)}
-            </select>
-            <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-              <ChevronLeft aria-hidden="true" size={13} /> Previous
-            </button>
-            <button type="button" disabled={page >= data.pageCount} onClick={() => setPage(page + 1)}>
-              Next <ChevronRight aria-hidden="true" size={13} />
-            </button>
-          </div>
-        </div>
+        <InfiniteScrollSentinel
+          hasMore={hasMore}
+          loading={loadingMore}
+          onLoadMore={loadMore}
+          loadedCount={data.students.length}
+          totalCount={data.total}
+        />
       </div>
 
       {formOpen ? (

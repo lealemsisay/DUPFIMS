@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+﻿import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import {
   exclusiveRoleNames,
@@ -37,6 +37,7 @@ const userSelect = {
   mustChangePassword: true,
   isProtectedAccount: true,
   lastLoginAt: true,
+  profilePhotoUpdatedAt: true,
   createdAt: true,
   updatedAt: true,
   roles: {
@@ -78,6 +79,17 @@ export async function listUsers(
       },
     },
     ...(filters.status ? { status: filters.status } : {}),
+    ...(actorRole !== "System Administrator"
+      ? {
+          NOT: [
+            {
+              roles: {
+                some: { role: { name: "System Administrator" } },
+              },
+            },
+          ],
+        }
+      : {}),
     ...(filters.roleId
       ? {
           AND: [
@@ -113,7 +125,13 @@ export async function listUsers(
       take: pageSize,
     }),
   ]);
-  return { total, users };
+  return {
+    total,
+    users: users.map((user) => ({
+      ...user,
+      hasPhoto: Boolean(user.profilePhotoUpdatedAt),
+    })),
+  };
 }
 
 export function getUser(id: string) {
@@ -189,7 +207,7 @@ export async function updateUserRecord(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Only the President's Office Chairman can decide account requests.",
+        "Only the University President can decide account requests.",
       );
     }
     await transaction.user.update({
@@ -256,7 +274,7 @@ export async function renameUserRecord(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Only the President's Office Chairman can decide account requests.",
+        "Only the University President can decide account requests.",
       );
     }
     const conflictingUser = await transaction.user.findFirst({
@@ -322,7 +340,7 @@ export async function changeUserRole(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Only the President's Office Chairman can decide account requests.",
+        "Only the University President can decide account requests.",
       );
     }
     const previousRoles = await transaction.userRole.findMany({
@@ -384,16 +402,17 @@ export async function changeUserStatus(
 ) {
   return prisma.$transaction(async (transaction) => {
     // Phase 1A: no ordinary user-management path may activate, reopen or alter
-    // accounts awaiting Chairman authorization (or rejected accounts). Only
-    // `decideAccountRequest`, called after Chairman-only verification, may set
-    // PENDING_AUTHORIZATION → ACTIVE. Blocks System Administrator bypass too.
+    // accounts awaiting University President authorization (or rejected
+    // accounts). Only `decideAccountRequest`, called after University
+    // President-only verification, may set PENDING_AUTHORIZATION -> ACTIVE.
+    // Blocks System Administrator bypass too.
     const current = await transaction.user.findUnique({
       where: { id: userId },
       select: { status: true },
     });
     if (current?.status === "PENDING_AUTHORIZATION" || current?.status === "REJECTED") {
       throw new AccountAuthorizationError(
-        "Only the President's Office Chairman can decide account requests.",
+        "Only the University President can decide account requests.",
       );
     }
     const updated = await transaction.user.update({
@@ -517,7 +536,7 @@ export async function resetUserPassword(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Only the President's Office Chairman can decide account requests.",
+        "Only the University President can decide account requests.",
       );
     }
     const updated = await transaction.user.update({

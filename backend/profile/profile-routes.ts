@@ -26,7 +26,7 @@ const SYSTEM_ADMIN = "System Administrator";
 const UNIVERSITY_PRESIDENT = "University President";
 const CHAIRMAN = "President's Office Chairman";
 const PF_PRESIDENT = "Peace Forum President";
-const PF_EXECUTIVE_ROLES = new Set([
+export const PF_EXECUTIVE_ROLES = new Set([
   PF_PRESIDENT,
   "Peace Forum Vice President",
   "Secretary",
@@ -72,12 +72,13 @@ async function targetContext(userId: string) {
     select: { id: true, roles: { select: { role: { select: { name: true } } } } },
   });
 }
-function canViewProfile(actorId: string, actorRoles: Set<string>, targetId: string, targetRoles: Set<string>) {
+export function canViewProfile(actorId: string, actorRoles: Set<string>, targetId: string, targetRoles: Set<string>) {
   if (actorId === targetId) return true;
-  if (targetRoles.has(SYSTEM_ADMIN)) return actorRoles.has(SYSTEM_ADMIN);
-  if (actorRoles.has(SYSTEM_ADMIN)) return true;
-  if (actorRoles.has(CHAIRMAN)) return true; // all except System Administrator
+  // System Administrator is a technical role, not an institutional profile
+  // target. Only the System Administrator may view their own profile.
+  if (targetRoles.has(SYSTEM_ADMIN)) return false;
   if (actorRoles.has(UNIVERSITY_PRESIDENT)) return true; // authorized institutional scope; private contact still stripped
+  if (actorRoles.has(CHAIRMAN)) return true; // all except System Administrator
   if (actorRoles.has(PF_PRESIDENT)) {
     return [...targetRoles].some((role) => PF_EXECUTIVE_ROLES.has(role));
   }
@@ -239,10 +240,61 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
       const permitted = [] as Awaited<ReturnType<typeof profileFor>>[];
       for (const user of users) {
         try { await assertCanViewProfile(actor.id, user.id); } catch { continue; }
-        permitted.push(await profileFor(user.id, false));
+        permitted.push(await profileFor(user.id, canViewPrivateContact(actor, user.id)));
       }
       response.setHeader("Cache-Control", "private, no-store");
       response.json({ profiles: permitted });
+    }),
+  );
+
+  router.get(
+    "/executive-members",
+    run(async (request, response) => {
+      const actor = await actorContext(request.authenticatedUser!.id);
+      if (![...PF_EXECUTIVE_ROLES].some((role) => actor.roles.has(role))) {
+        throw new ProfileError("You are not authorized to view executive members.", 403, "PROFILE_FORBIDDEN");
+      }
+      const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 120) : "";
+      const campusId = typeof request.query.campusId === "string" ? request.query.campusId.trim().slice(0, 64) : "";
+      const requestedRole = typeof request.query.role === "string" ? request.query.role.trim() : "";
+      const roleFilter = PF_EXECUTIVE_ROLES.has(requestedRole) ? requestedRole : "";
+
+      const roleConditions: Prisma.UserWhereInput[] = [
+        { roles: { some: { role: { name: { in: [...PF_EXECUTIVE_ROLES] } } } } },
+        { roles: { none: { role: { name: SYSTEM_ADMIN } } } },
+      ];
+      if (roleFilter) {
+        roleConditions.push({ roles: { some: { role: { name: roleFilter } } } });
+      }
+      if (search) {
+        roleConditions.push({
+          OR: [
+            { fullName: { contains: search, mode: "insensitive" } },
+            { username: { contains: search, mode: "insensitive" } },
+            { roles: { some: { role: { name: { contains: search, mode: "insensitive" } } } } },
+          ],
+        });
+      }
+      if (campusId) {
+        roleConditions.push({ campuses: { some: { campusId } } });
+      }
+      const users = await prisma.user.findMany({
+        where: {
+          status: "ACTIVE",
+          id: { not: actor.id },
+          AND: roleConditions,
+        },
+        select: { id: true, fullName: true },
+        orderBy: { fullName: "asc" },
+        take: 500,
+      });
+      const members = [];
+      for (const user of users) {
+        members.push(await profileFor(user.id, canViewPrivateContact(actor, user.id)));
+      }
+      await prisma.auditLog.create({ data: { actorId: actor.id, action: "EXECUTIVE_DIRECTORY_ACCESSED", entityType: "User", detail: { filters: { search, campusId, role: roleFilter }, returned: members.length } } });
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json({ members });
     }),
   );
 

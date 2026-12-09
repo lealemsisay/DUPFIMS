@@ -25,6 +25,10 @@ export default async function DashboardLayout({
       userName={session.user.name ?? session.user.email ?? "University user"}
       userEmail={session.user.email ?? ""}
       permissions={session.user.permissions}
+      roles={session.user.roles}
+      userId={session.user.id}
+      hasPhoto={session.user.hasPhoto}
+      photoUpdatedAt={session.user.photoUpdatedAt}
     >
       {children}
     </DashboardShell>

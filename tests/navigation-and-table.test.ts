@@ -24,14 +24,18 @@ test("the dashboard shell has a collapsible sidebar with independent persistent 
   assert.match(css, /\.dashboard-sidebar\.is-open/);
 });
 
-test("the user table is compact, sortable, paginated, and responsive", () => {
+test("global tables use continuous scrolling with incremental loading, not pagination", () => {
   const ui = source("src/components/user-management.tsx");
   const css = source("src/app/globals.css");
 
   assert.match(ui, /user-table user-table-compact/);
   assert.match(ui, /className="user-sort-button"/);
   assert.match(ui, /aria-sort=/);
-  assert.match(ui, /user-pagination/);
+  assert.match(ui, /InfiniteScrollSentinel/);
+  assert.doesNotMatch(ui, /className="user-pagination"/);
+  assert.doesNotMatch(ui, /aria-label="Previous page"/);
+  assert.doesNotMatch(ui, /aria-label="Next page"/);
+  assert.doesNotMatch(ui, /Rows per page/i);
   assert.match(ui, /data-label="Actions"/);
   assert.match(ui, /Change username/);
   assert.match(css, /\.user-table-compact\s*\.user-col-actions/);

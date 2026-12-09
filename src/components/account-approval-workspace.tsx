@@ -2,7 +2,9 @@
 
 import { RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { ReadableErrorAlert } from "./readable-error-alert";
 import { RowActionMenu } from "./row-action-menu";
+import { apiError } from "@/lib/readable-errors";
 
 type AccountRequest = {
   id: string;
@@ -43,9 +45,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     | ({ error?: string } & T)
     | null;
   if (!response.ok) {
-    throw new Error(result?.error ?? `Request failed (${response.status}).`);
+    throw apiError(response.status, result, result?.error ?? `Request failed (${response.status}).`, response.status === 409 ? "Account Conflict" : undefined);
   }
-  if (!result) throw new Error("The server returned an invalid response.");
+  if (!result) throw apiError(response.status, null, "The server returned an invalid response.", "Server Error");
   return result;
 }
 
@@ -136,7 +138,7 @@ export function AccountApprovalWorkspace() {
         <div>
           <h1 id="account-approvals-title">Account Approval</h1>
           <p>
-            President&apos;s Office Chairman authorization queue. Pending accounts cannot
+            University President authorization queue. Pending accounts cannot
             sign in or hold roles until approved here.
           </p>
         </div>
@@ -145,7 +147,7 @@ export function AccountApprovalWorkspace() {
         </button>
       </div>
 
-      {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+      {error ? <ReadableErrorAlert message={error} /> : null}
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
       <section className="user-list-card" aria-label="Pending account requests">
@@ -175,7 +177,7 @@ export function AccountApprovalWorkspace() {
                   ) : null}
                   <div><dt>Account status</dt><dd>{request.approvedUser?.status.replaceAll("_", " ") ?? "PENDING AUTHORIZATION"}</dd></div>
                   <div><dt>Phone</dt><dd>{request.phoneNumber ?? "—"}</dd></div>
-                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "All Campuses / —"}</dd></div>
+                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "All Campuses"}</dd></div>
                   <div><dt>Organizational unit</dt><dd>{request.organizationalUnit?.name ?? "—"}</dd></div>
                   <div><dt>Submitted by</dt><dd>{request.requester.fullName} (@{request.requester.username})</dd></div>
                   <div><dt>Submitted</dt><dd>{new Date(request.createdAt).toLocaleString()}</dd></div>

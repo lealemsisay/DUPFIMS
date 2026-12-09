@@ -1,6 +1,9 @@
 import { Prisma, type ChatMessageStatus } from "@prisma/client";
 import { prisma } from "../prisma";
-import { enqueueNotification } from "../notifications/notification-repository";
+import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../notifications/notification-repository";
 
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
@@ -217,7 +220,9 @@ async function visibleMessages(
   viewerId: string,
   take = 200,
 ) {
-  return prisma.chatMessage.findMany({
+  // Keep the newest messages: taking the oldest 200 would silently stop
+  // delivering new group messages once a conversation passes that count.
+  const messages = await prisma.chatMessage.findMany({
     where: {
       conversationId,
       OR: [
@@ -227,9 +232,10 @@ async function visibleMessages(
       ],
     },
     include: messageInclude,
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
     take,
   });
+  return messages.reverse();
 }
 
 export async function listConversations(
@@ -288,7 +294,10 @@ export async function listConversations(
             conversationId: conversation.id,
             senderId: { not: userId },
             status: "APPROVED",
-            createdAt: { gt: lastReadAt },
+            OR: [
+              { createdAt: { gt: lastReadAt } },
+              { approvedAt: { gt: lastReadAt } },
+            ],
           },
         }),
       ]);
@@ -303,8 +312,9 @@ export async function listConversations(
         updatedAt: conversation.updatedAt.toISOString(),
         lastMessage: lastMessage ? serializeMessage(lastMessage) : null,
         unreadCount,
-        requiresApproval:
-          requiresBroadcastApproval(permissions) && conversation.type === "GROUP",
+        // Ordinary group conversations are delivered immediately. Broadcast
+        // approval applies to announcements, not group chat.
+        requiresApproval: false,
         canApprove: canApproveMessages(permissions),
       };
     }),
@@ -315,7 +325,8 @@ export async function listConversations(
     unreadTotal: results.reduce((total, item) => total + item.unreadCount, 0),
     canSend: canSendMessages(permissions),
     canBroadcast: canBroadcast(permissions),
-    requiresApproval: requiresBroadcastApproval(permissions),
+    // Group chat never waits for approval; broadcasts keep their own flow.
+    requiresApproval: false,
     canApprove: canApproveMessages(permissions),
   };
 }
@@ -351,17 +362,13 @@ export async function listRecipients(
     where: {
       status: "ACTIVE",
       id: { not: userId },
-      // Recipient visibility is independent of the recipient's own messaging
-      // permissions: a user must still appear even if they cannot themselves
-      // send. Whether a recipient may *receive* a message is enforced here and
-      // again in `assertRecipientsAllowed` at send time.
-      ...(broadcast || approval
-        ? {}
-        : {
-            roles: {
-              some: { role: { name: { in: [...pfExecutiveRoleNames] } } },
-            },
-          }),
+      AND: [
+        { roles: { none: { role: { name: "System Administrator" } } } },
+        { roles: { some: { role: { permissions: { some: { permission: { key: "messages:read" } } } } } } },
+        ...(!broadcast && !approval
+          ? [{ roles: { some: { role: { name: { in: [...pfExecutiveRoleNames] } } } } }]
+          : []),
+      ],
     },
     select: {
       id: true,
@@ -377,7 +384,8 @@ export async function listRecipients(
   return {
     canSend: send,
     canBroadcast: broadcast,
-    requiresApproval: approval,
+    // Ordinary conversations (direct or group) never need broadcast approval.
+    requiresApproval: false,
     recipients: users.map((user) => ({
       id: user.id,
       fullName: user.fullName,
@@ -399,16 +407,45 @@ async function assertRecipientsAllowed(
     throw new MessagingError("Choose at least one recipient.", 400, "NO_RECIPIENTS");
   }
   const users = await prisma.user.findMany({
-    where: {
-      id: { in: uniqueIds },
-      status: "ACTIVE",
-    },
+    where: { id: { in: uniqueIds }, status: "ACTIVE" },
     select: {
       id: true,
-      roles: { select: { role: { select: { name: true } } } },
+      roles: {
+        select: {
+          role: {
+            select: {
+              name: true,
+              permissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
+      },
     },
   });
   if (users.length !== uniqueIds.length) {
+    throw new MessagingError(
+      "One or more selected recipients do not exist or are not active.",
+      400,
+      "INVALID_RECIPIENT",
+    );
+  }
+  const systemAdministrator = users.find((user) =>
+    user.roles.some(({ role }) => role.name === "System Administrator"),
+  );
+  if (systemAdministrator) {
+    throw new MessagingError(
+      "System Administrator accounts cannot receive institutional messages.",
+      403,
+      "RECIPIENT_NOT_ALLOWED",
+    );
+  }
+  const cannotRead = users.find(
+    (user) =>
+      !user.roles.some(({ role }) =>
+        role.permissions.some(({ permission }) => permission.key === "messages:read"),
+      ),
+  );
+  if (cannotRead) {
     throw new MessagingError(
       "One or more selected recipients cannot receive messages.",
       400,
@@ -492,7 +529,7 @@ export async function createConversation(
         createdById: actorId,
         participants: {
           create: [
-            { userId: actorId, isAdmin: true, lastReadAt: new Date() },
+            { userId: actorId, isAdmin: true },
             ...participantIds.map((userId) => ({ userId })),
           ],
         },
@@ -517,6 +554,73 @@ export async function createConversation(
       participants: conversation.participants.map(serializeParticipant),
     },
     existing: false,
+  };
+}
+
+export async function addConversationParticipants(
+  actorId: string,
+  permissions: MessagingPermissionSet,
+  conversationId: string,
+  participantIds: string[],
+) {
+  if (!canSendMessages(permissions)) {
+    throw new MessagingError("You are not authorized to send messages.", 403, "MESSAGES_FORBIDDEN");
+  }
+  const conversation = await loadConversationForUser(conversationId, actorId);
+  if (conversation.type !== "GROUP") {
+    throw new MessagingError(
+      "Members can only be added to group conversations.",
+      400,
+      "INVALID_CONVERSATION",
+    );
+  }
+  const actorMembership = conversation.participants.find(
+    (participant) => participant.userId === actorId,
+  );
+  if (!actorMembership?.isAdmin) {
+    throw new MessagingError(
+      "Only a group administrator can add members.",
+      403,
+      "MESSAGES_FORBIDDEN",
+    );
+  }
+  const validIds = await assertRecipientsAllowed(actorId, permissions, participantIds);
+  const existingIds = new Set(conversation.participants.map((participant) => participant.userId));
+  const newIds = validIds.filter((id) => !existingIds.has(id));
+  if (newIds.length === 0) {
+    return { conversation: { ...conversation, participants: conversation.participants.map(serializeParticipant) }, added: [] };
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.conversationParticipant.createMany({
+      data: newIds.map((userId) => ({ conversationId, userId })),
+      skipDuplicates: true,
+    });
+    await tx.auditLog.create({
+      data: {
+        actorId,
+        action: "CONVERSATION_PARTICIPANTS_ADDED",
+        entityType: "Conversation",
+        entityId: conversationId,
+        detail: { addedUserIds: newIds, addedCount: newIds.length },
+      },
+    });
+    for (const userId of newIds) {
+      await enqueueNotification(tx, {
+        dedupeKey: `chat-member-added:${conversationId}:${userId}`,
+        recipientId: userId,
+        title: "Added to a group conversation",
+        message: `You were added to "${conversation.title ?? "a group conversation"}".`,
+      });
+    }
+    return tx.conversation.findUniqueOrThrow({
+      where: { id: conversationId },
+      include: conversationInclude,
+    });
+  });
+  await processNotificationOutbox();
+  return {
+    conversation: { ...updated, participants: updated.participants.map(serializeParticipant) },
+    added: newIds,
   };
 }
 
@@ -620,7 +724,8 @@ export async function sendChatMessage(
   if (!canSendMessages(permissions)) {
     throw new MessagingError("You are not authorized to send messages.", 403, "MESSAGES_FORBIDDEN");
   }
-  const conversation = await loadConversationForUser(conversationId, actorId);
+  // Backend membership check: only conversation participants can send.
+  await loadConversationForUser(conversationId, actorId);
   const body = input.body?.trim() ?? "";
   const attachments = (input.attachments ?? []).map(decodeAttachment);
   if (attachments.length > MAX_ATTACHMENTS_PER_MESSAGE) {
@@ -645,8 +750,10 @@ export async function sendChatMessage(
     select: { fullName: true },
   });
 
-  const approvalRequired =
-    requiresBroadcastApproval(permissions) && conversation.type === "GROUP";
+  // Group and direct conversations are ordinary chat: every member can send
+  // without Peace Forum President approval. Broadcast announcements keep their
+  // separate approval flow (listPendingApprovals/decidePendingMessage).
+  const approvalRequired = false;
   const status: ChatMessageStatus = approvalRequired ? "PENDING" : "APPROVED";
   const preview = body || attachments[0]?.fileName || "Attachment";
 
@@ -677,10 +784,9 @@ export async function sendChatMessage(
       where: { id: conversationId },
       data: { updatedAt: new Date() },
     });
-    await tx.conversationParticipant.update({
-      where: { conversationId_userId: { conversationId, userId: actorId } },
-      data: { lastReadAt: new Date() },
-    });
+    // Requirement: sending/delivering a message never marks it read. Only the
+    // recipient's explicit `markConversationRead` (opening/viewing) advances
+    // lastReadAt. Sender/recipient read states remain independent.
     await tx.auditLog.create({
       data: {
         actorId,
@@ -691,8 +797,20 @@ export async function sendChatMessage(
       },
     });
     if (approvalRequired) {
+      await enqueueNotification(tx, {
+        dedupeKey: `chat-message-sent:${created.id}:${actorId}`,
+        recipientId: actorId,
+        title: "Message submitted for approval",
+        message: `Your message "${preview.slice(0, 80)}" was submitted for approval.`,
+      });
       await notifyApprovers(tx, created.id, sender.fullName, preview);
     } else {
+      await enqueueNotification(tx, {
+        dedupeKey: `chat-message-sent:${created.id}:${actorId}`,
+        recipientId: actorId,
+        title: "Message sent",
+        message: `Your message "${preview.slice(0, 80)}" was sent.`,
+      });
       await notifyParticipants(
         tx,
         conversationId,
@@ -704,6 +822,7 @@ export async function sendChatMessage(
     }
     return created;
   });
+  await processNotificationOutbox();
 
   return serializeMessage(message);
 }
@@ -829,6 +948,7 @@ export async function decidePendingMessage(
     }
     return result;
   });
+  await processNotificationOutbox();
 
   return serializeMessage(updated);
 }

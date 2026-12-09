@@ -2,7 +2,12 @@ import { randomBytes } from "node:crypto";
 import { DisciplinaryCaseStatus, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../notifications/notification-repository";
+import {
   canCaseActorAccessCampus,
+  caseReadCampusFilter,
   getCaseActor,
   requireCasePermission,
   type CaseActor,
@@ -50,6 +55,7 @@ const caseListInclude = {
       fullName: true,
       phoneNumber: true,
       department: true,
+      sex: true,
       block: true,
       dormitory: true,
       room: true,
@@ -91,6 +97,17 @@ const caseDetailInclude = {
     include: { actor: { select: { id: true, fullName: true } } },
     orderBy: { createdAt: "desc" as const },
   },
+  forwards: {
+    select: {
+      id: true,
+      note: true,
+      readAt: true,
+      createdAt: true,
+      recipient: { select: { id: true, fullName: true, username: true } },
+      forwardedBy: { select: { id: true, fullName: true } },
+    },
+    orderBy: { createdAt: "desc" as const },
+  },
 } satisfies Prisma.DisciplinaryCaseInclude;
 
 type CaseRecord = Prisma.DisciplinaryCaseGetPayload<{ include: typeof caseListInclude }>;
@@ -116,6 +133,41 @@ function campusWhere(actor: CaseActor): Prisma.DisciplinaryCaseWhereInput {
   return actor.campusIds === null ? {} : { campusId: { in: actor.campusIds } };
 }
 
+/** Read visibility is PF-wide; management keeps campus scope. */
+function readCampusWhere(actor: CaseActor): Prisma.DisciplinaryCaseWhereInput {
+  const filter = caseReadCampusFilter(actor);
+  return "campusId" in filter ? (filter as Prisma.DisciplinaryCaseWhereInput) : {};
+}
+
+function serializeCaseStudent(record: CaseRecord) {
+  if (record.student) {
+    return {
+      id: record.student.id,
+      studentId: record.student.studentId,
+      fullName: record.student.fullName,
+      phoneNumber: record.student.phoneNumber ?? record.studentPhone,
+      department: record.student.department,
+      sex: record.student.sex ?? record.studentSex,
+      block: record.student.block ?? record.studentBlock,
+      dormitory: record.student.dormitory ?? record.studentDormitory,
+      room: record.student.room,
+      linked: true,
+    };
+  }
+  return {
+    id: null as string | null,
+    studentId: record.studentNumber ?? "",
+    fullName: record.studentName ?? "Unknown student",
+    phoneNumber: record.studentPhone,
+    department: null as string | null,
+    sex: record.studentSex,
+    block: record.studentBlock,
+    dormitory: record.studentDormitory,
+    room: null as string | null,
+    linked: false,
+  };
+}
+
 function serializeCase(record: CaseRecord) {
   return {
     id: record.id,
@@ -133,7 +185,8 @@ function serializeCase(record: CaseRecord) {
     reopenReason: record.reopenReason,
     assignedAt: record.assignedAt?.toISOString() ?? null,
     resolvedAt: record.resolvedAt?.toISOString() ?? null,
-    student: record.student,
+    student: serializeCaseStudent(record),
+    studentLinked: Boolean(record.student),
     campus: record.campus,
     createdBy: record.createdBy,
     updatedBy: record.updatedBy,
@@ -171,6 +224,14 @@ function serializeCaseDetail(record: CaseDetailRecord) {
       detail: item.detail,
       actor: item.actor?.fullName ?? "System",
       createdAt: item.createdAt.toISOString(),
+    })),
+    forwards: record.forwards.map((item) => ({
+      id: item.id,
+      note: item.note,
+      readAt: item.readAt?.toISOString() ?? null,
+      createdAt: item.createdAt.toISOString(),
+      recipient: item.recipient,
+      forwardedBy: item.forwardedBy,
     })),
   };
 }
@@ -247,46 +308,83 @@ async function recordHistory(tx: Prisma.TransactionClient, input: HistoryInput) 
   });
 }
 
-async function findCaseStudent(actor: CaseActor, reference: string) {
+type CaseStudentMatch = {
+  id: string;
+  studentId: string;
+  fullName: string;
+  phoneNumber: string | null;
+  campusId: string;
+  department: string;
+  sex: "MALE" | "FEMALE" | "OTHER";
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+};
+
+const studentMatchSelect = {
+  id: true,
+  studentId: true,
+  fullName: true,
+  phoneNumber: true,
+  campusId: true,
+  department: true,
+  sex: true,
+  block: true,
+  dormitory: true,
+  room: true,
+} as const;
+
+/** Find an existing student by the Student ID entered by the registrar. */
+async function findStudentByIdentifier(reference: string): Promise<CaseStudentMatch | null> {
   const value = reference.trim();
+  if (!value) return null;
   const normalized = normalizeId(value);
-  const matches = await prisma.student.findMany({
+  const student = await prisma.student.findFirst({
     where: {
-      AND: [
-        campusScopeFilter(actor),
-        {
-          OR: [
-            { id: value },
-            { studentId: { equals: normalized, mode: "insensitive" } },
-            { fullName: { equals: value, mode: "insensitive" } },
-          ],
-        },
+      OR: [
+        { id: value },
+        { studentId: { equals: normalized, mode: "insensitive" } },
       ],
     },
-    select: {
-      id: true,
-      studentId: true,
-      fullName: true,
-      phoneNumber: true,
-      campusId: true,
-      department: true,
-      block: true,
-      dormitory: true,
-      room: true,
-    },
-    take: 5,
+    select: studentMatchSelect,
   });
-  if (matches.length === 0) {
-    throw new CaseModuleError("No student matches that ID or name.", 404, "STUDENT_NOT_FOUND");
-  }
-  if (matches.length > 1) {
-    throw new CaseModuleError(
-      "More than one student matches that name. Select the student by ID.",
-      409,
-      "AMBIGUOUS_STUDENT",
-    );
-  }
-  return matches[0]!;
+  if (student) return student;
+  // Preserve the earlier convenience of resolving a single student by full name.
+  const byName = await prisma.student.findMany({
+    where: { fullName: { equals: value, mode: "insensitive" } },
+    select: studentMatchSelect,
+    take: 2,
+  });
+  return byName.length === 1 ? byName[0]! : null;
+}
+
+export type CaseStudentMatchResult = {
+  exists: boolean;
+  student: (CaseStudentMatch & { campus: { id: string; name: string; code: string } }) | null;
+};
+
+/** Look up a Student ID without failing when no record exists (UI pre-check). */
+export async function matchCaseStudent(
+  actorId: string,
+  studentId: string,
+): Promise<CaseStudentMatchResult> {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  const normalized = normalizeId(studentId);
+  if (!normalized) return { exists: false, student: null };
+  const student = await findStudentByIdentifier(normalized);
+  if (!student) return { exists: false, student: null };
+  const campus = await prisma.campus.findUnique({
+    where: { id: student.campusId },
+    select: { id: true, name: true, code: true },
+  });
+  return {
+    exists: true,
+    student: {
+      ...student,
+      campus: campus ?? { id: student.campusId, name: "", code: "" },
+    },
+  };
 }
 
 type ResolverCandidate = {
@@ -433,15 +531,43 @@ async function findAccessibleCase(
   permission: "case:read" | "case:manage",
 ) {
   const actor = await getCaseActor(actorId);
-  requireCasePermission(actor, permission);
+  let scope: Prisma.DisciplinaryCaseWhereInput;
+  let forwarded = false;
+  if (permission === "case:read") {
+    if (actor.permissions.has("case:read")) {
+      scope = readCampusWhere(actor);
+    } else {
+      // Targeted access: the case was forwarded to this account by the PF
+      // President. It never widens access to any other case.
+      const forward =
+        actor.permissions.has("case:forwarded:read")
+          ? await prisma.caseForward.findFirst({
+              where: { caseId, recipientId: actor.id },
+              select: { id: true },
+            })
+          : null;
+      if (!forward) {
+        throw new CaseModuleError(
+          "You are not authorized to perform this disciplinary case operation.",
+          403,
+          "CASE_PERMISSION_DENIED",
+        );
+      }
+      forwarded = true;
+      scope = {};
+    }
+  } else {
+    requireCasePermission(actor, permission);
+    scope = campusWhere(actor);
+  }
   const record = await prisma.disciplinaryCase.findFirst({
-    where: { id: caseId, ...campusWhere(actor) },
+    where: { id: caseId, deletedAt: null, ...scope },
     include: caseDetailInclude,
   });
   if (!record) {
     throw new CaseModuleError("Disciplinary case not found.", 404, "CASE_NOT_FOUND");
   }
-  return { actor, record };
+  return { actor, record, forwarded };
 }
 
 // Investigator candidates use the same eligibility rules as case resolvers
@@ -495,11 +621,54 @@ export async function lookupStudents(actorId: string, query: string) {  const ac
   return students;
 }
 
+export async function verifyCaseStudent(actorId: string, studentId: string) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  const normalized = normalizeId(studentId);
+  if (!normalized) {
+    throw new CaseModuleError(
+      "Enter the student's Student ID.",
+      400,
+      "VALIDATION_FAILED",
+    );
+  }
+  const student = await prisma.student.findFirst({
+    where: {
+      AND: [
+        campusScopeFilter(actor),
+        { studentId: { equals: normalized, mode: "insensitive" } },
+      ],
+    },
+    select: {
+      id: true,
+      studentId: true,
+      fullName: true,
+      phoneNumber: true,
+      department: true,
+      block: true,
+      dormitory: true,
+      room: true,
+      campus: { select: { id: true, name: true, code: true } },
+    },
+  });
+  if (!student) {
+    throw new CaseModuleError(
+      "No student record matches that Student ID in your authorized campuses. Add the student to the student system first; case registration never creates student records.",
+      404,
+      "STUDENT_NOT_FOUND",
+    );
+  }
+  return student;
+}
+
 export async function listCases(actorId: string, query: CaseQuery) {
   const actor = await getCaseActor(actorId);
   requireCasePermission(actor, "case:read");
 
-  const conditions: Prisma.DisciplinaryCaseWhereInput[] = [campusWhere(actor)];
+  const conditions: Prisma.DisciplinaryCaseWhereInput[] = [
+    readCampusWhere(actor),
+    { deletedAt: null },
+  ];
   const search = optional(query.search);
   if (search) {
     conditions.push({
@@ -507,10 +676,15 @@ export async function listCases(actorId: string, query: CaseQuery) {
         { student: { fullName: { contains: search, mode: "insensitive" } } },
         { student: { studentId: { contains: search, mode: "insensitive" } } },
         { student: { phoneNumber: { contains: search, mode: "insensitive" } } },
+        { studentName: { contains: search, mode: "insensitive" } },
+        { studentNumber: { contains: search, mode: "insensitive" } },
+        { studentPhone: { contains: search, mode: "insensitive" } },
         { caseNumber: { contains: search, mode: "insensitive" } },
         { student: { block: { contains: search, mode: "insensitive" } } },
         { student: { dormitory: { contains: search, mode: "insensitive" } } },
         { student: { room: { contains: search, mode: "insensitive" } } },
+        { studentBlock: { contains: search, mode: "insensitive" } },
+        { studentDormitory: { contains: search, mode: "insensitive" } },
       ],
     });
   }
@@ -536,20 +710,20 @@ export async function listCases(actorId: string, query: CaseQuery) {
   }
 
   const where: Prisma.DisciplinaryCaseWhereInput = { AND: conditions };
-  const orderBy: Prisma.DisciplinaryCaseOrderByWithRelationInput = (() => {
+  const orderBy: Prisma.DisciplinaryCaseOrderByWithRelationInput[] = (() => {
     switch (query.sort) {
       case "caseNumber":
-        return { caseNumber: query.direction };
+        return [{ caseNumber: query.direction }];
       case "fullName":
-        return { student: { fullName: query.direction } };
+        return [{ studentName: query.direction }, { student: { fullName: query.direction } }];
       case "studentId":
-        return { student: { studentId: query.direction } };
+        return [{ studentNumber: query.direction }, { student: { studentId: query.direction } }];
       case "status":
-        return { status: query.direction };
+        return [{ status: query.direction }];
       case "createdAt":
-        return { createdAt: query.direction };
+        return [{ createdAt: query.direction }];
       default:
-        return { incidentDate: query.direction };
+        return [{ incidentDate: query.direction }];
     }
   })();
 
@@ -574,7 +748,7 @@ export async function listCases(actorId: string, query: CaseQuery) {
 }
 
 export async function getCase(actorId: string, caseId: string) {
-  const { actor, record } = await findAccessibleCase(actorId, caseId, "case:read");
+  const { actor, record, forwarded } = await findAccessibleCase(actorId, caseId, "case:read");
   await prisma.$transaction([
     prisma.caseHistory.create({
       data: {
@@ -593,6 +767,14 @@ export async function getCase(actorId: string, caseId: string) {
         detail: { caseNumber: record.caseNumber },
       },
     }),
+    ...(forwarded
+      ? [
+          prisma.caseForward.updateMany({
+            where: { caseId: record.id, recipientId: actor.id, readAt: null },
+            data: { readAt: new Date() },
+          }),
+        ]
+      : []),
   ]);
   const updated = await prisma.disciplinaryCase.findUniqueOrThrow({
     where: { id: record.id },
@@ -606,22 +788,46 @@ export async function getCase(actorId: string, caseId: string) {
 export async function createCase(actorId: string, input: CreateCaseInput) {
   const actor = await getCaseActor(actorId);
   requireCasePermission(actor, "case:manage");
-  const student = await findCaseStudent(actor, input.studentId);
-  if (!canCaseActorAccessCampus(actor, student.campusId)) {
+  const student = await findStudentByIdentifier(input.studentId);
+  const campusId = optional(input.campusId) ?? student?.campusId;
+  if (!campusId) {
+    throw new CaseModuleError(
+      "Select the campus where the case will be handled.",
+      400,
+      "CAMPUS_REQUIRED",
+    );
+  }
+  if (!canCaseActorAccessCampus(actor, campusId)) {
     throw new CaseModuleError(
       "You cannot register a case outside your authorized campuses.",
       403,
       "CAMPUS_ACCESS_DENIED",
     );
   }
-  if (input.campusId && input.campusId !== student.campusId) {
-    throw new CaseModuleError(
-      "The selected campus does not match the student's campus.",
-      400,
-      "CAMPUS_MISMATCH",
-    );
+  const enteredName = optional(input.studentName);
+  const enteredPhone = optional(input.studentPhone);
+  const enteredBlock = optional(input.studentBlock);
+  const enteredDormitory = optional(input.studentDormitory);
+  if (!student) {
+    // A case may be registered even when the Student ID is not in the student
+    // database. The entered identity is stored with the case; no Student row is
+    // created. Full name and sex are required for an unlinked case.
+    if (!enteredName) {
+      throw new CaseModuleError(
+        "Enter the student's full name.",
+        400,
+        "STUDENT_NAME_REQUIRED",
+      );
+    }
+    if (!input.studentSex) {
+      throw new CaseModuleError(
+        "Select the student's sex.",
+        400,
+        "STUDENT_SEX_REQUIRED",
+      );
+    }
   }
-  const resolverIds = await validateResolvers(actor, input.resolverIds, student.campusId);
+  const resolverIds = await validateResolvers(actor, input.resolverIds, campusId);
   const evidence = input.evidence.map(decodeEvidence);
   const caseNumber = await generateCaseNumber();
   const resolverNames = resolverIds.length
@@ -633,10 +839,13 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
         })
       ).map(({ fullName }) => fullName)
     : [];
+  const studentNumber = student?.studentId ?? normalizeId(input.studentId);
+  const studentName = student?.fullName ?? enteredName!;
   const detail = {
     caseNumber,
-    studentId: student.studentId,
-    studentName: student.fullName,
+    studentId: studentNumber,
+    studentName,
+    studentLinked: Boolean(student),
     caseType: input.caseType.trim(),
     incidentDate: input.incidentDate.toISOString(),
   };
@@ -645,8 +854,14 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
     const created = await tx.disciplinaryCase.create({
       data: {
         caseNumber,
-        studentId: student.id,
-        campusId: student.campusId,
+        studentId: student?.id ?? null,
+        studentName,
+        studentNumber,
+        studentPhone: enteredPhone ?? student?.phoneNumber ?? null,
+        studentSex: input.studentSex ?? student?.sex ?? null,
+        studentBlock: enteredBlock ?? student?.block ?? null,
+        studentDormitory: enteredDormitory ?? student?.dormitory ?? null,
+        campusId,
         status: DisciplinaryCaseStatus.REGISTERED,
         caseType: input.caseType.trim(),
         summary: input.description.trim(),
@@ -670,7 +885,7 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
 
     await recordHistory(tx, {
       caseId: created.id,
-      campusId: student.campusId,
+      campusId,
       caseNumber,
       actorId: actor.id,
       action: "CASE_REGISTERED",
@@ -691,7 +906,7 @@ export async function createCase(actorId: string, input: CreateCaseInput) {
       });
       await recordHistory(tx, {
         caseId: created.id,
-        campusId: student.campusId,
+        campusId,
         caseNumber,
         actorId: actor.id,
         action: "EVIDENCE_ADDED",
@@ -971,4 +1186,184 @@ export async function getCaseEvidence(actorId: string, caseId: string, evidenceI
     }),
   ]);
   return evidence;
+}
+
+// ───────────────────── Forwarding / deletion (PF President) ─────────────────────
+
+const forwardRecipientRoleNames = ["University President", "University Vice President"] as const;
+
+async function requirePeaceForumPresident(actor: CaseActor) {
+  if (!actor.roles.has("Peace Forum President")) {
+    throw new CaseModuleError(
+      "Only the Peace Forum President can forward or delete disciplinary cases.",
+      403,
+      "CASE_PERMISSION_DENIED",
+    );
+  }
+}
+
+export async function listForwardRecipients(actorId: string) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  await requirePeaceForumPresident(actor);
+  const users = await prisma.user.findMany({
+    where: {
+      status: "ACTIVE",
+      roles: {
+        some: { role: { name: { in: [...forwardRecipientRoleNames] } } },
+      },
+    },
+    select: {
+      id: true,
+      fullName: true,
+      username: true,
+      profilePhotoUpdatedAt: true,
+      roles: { select: { role: { select: { name: true } } } },
+      campuses: { select: { campus: { select: { id: true, name: true, code: true } } } },
+      universityVicePresidentPosition: { select: { id: true, title: true } },
+    },
+    orderBy: { fullName: "asc" },
+  });
+  return users.map((user) => ({
+    id: user.id,
+    fullName: user.fullName,
+    username: user.username,
+    hasPhoto: Boolean(user.profilePhotoUpdatedAt),
+    roles: user.roles.map(({ role }) => role.name),
+    campuses: user.campuses.map(({ campus }) => campus),
+    position: user.universityVicePresidentPosition,
+  }));
+}
+
+export async function forwardCase(
+  actorId: string,
+  caseId: string,
+  input: { recipientIds: string[]; note?: string },
+) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  await requirePeaceForumPresident(actor);
+
+  const record = await prisma.disciplinaryCase.findFirst({
+    where: { id: caseId, deletedAt: null },
+    select: { id: true, caseNumber: true, campusId: true },
+  });
+  if (!record) {
+    throw new CaseModuleError("Disciplinary case not found.", 404, "CASE_NOT_FOUND");
+  }
+
+  const recipientIds = [...new Set(input.recipientIds.filter(Boolean))];
+  if (recipientIds.length === 0) {
+    throw new CaseModuleError("Choose at least one recipient.", 400, "VALIDATION_FAILED");
+  }
+  const recipients = await prisma.user.findMany({
+    where: {
+      id: { in: recipientIds },
+      status: "ACTIVE",
+      roles: { some: { role: { name: { in: [...forwardRecipientRoleNames] } } } },
+    },
+    select: { id: true, fullName: true },
+  });
+  if (recipients.length !== recipientIds.length) {
+    throw new CaseModuleError(
+      "Recipients must be active University President or University Vice President accounts.",
+      400,
+      "INVALID_RECIPIENT",
+    );
+  }
+
+  const note = input.note?.trim() || null;
+  await prisma.$transaction(async (tx) => {
+    for (const recipient of recipients) {
+      await tx.caseForward.upsert({
+        where: { caseId_recipientId: { caseId, recipientId: recipient.id } },
+        update: { forwardedById: actorId, note, readAt: null, createdAt: new Date() },
+        create: { caseId, forwardedById: actorId, recipientId: recipient.id, note },
+      });
+      await enqueueNotification(tx, {
+        dedupeKey: `case-forward:${caseId}:${recipient.id}:${new Date().toISOString()}`,
+        recipientId: recipient.id,
+        title: "Disciplinary case forwarded",
+        message: `Case ${record.caseNumber} was forwarded to you by the Peace Forum President.`,
+      });
+    }
+    await recordHistory(tx, {
+      caseId,
+      campusId: record.campusId,
+      caseNumber: record.caseNumber,
+      actorId,
+      action: "CASE_FORWARDED",
+      detail: { recipients: recipients.map(({ id }) => id), note },
+    });
+  });
+  await processNotificationOutbox();
+
+  return { forwarded: recipients.map(({ id }) => id) };
+}
+
+export async function listForwardedCases(actorId: string) {
+  const actor = await getCaseActor(actorId);
+  if (!actor.permissions.has("case:forwarded:read")) {
+    throw new CaseModuleError(
+      "You are not authorized to view forwarded cases.",
+      403,
+      "CASE_PERMISSION_DENIED",
+    );
+  }
+  const forwards = await prisma.caseForward.findMany({
+    where: { recipientId: actor.id, case: { deletedAt: null } },
+    include: {
+      case: { include: caseListInclude },
+      forwardedBy: { select: { id: true, fullName: true, username: true } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  return forwards.map((forward) => ({
+    forwardId: forward.id,
+    note: forward.note,
+    readAt: forward.readAt?.toISOString() ?? null,
+    forwardedAt: forward.createdAt.toISOString(),
+    forwardedBy: forward.forwardedBy,
+    case: serializeCase(forward.case),
+  }));
+}
+
+export async function deleteCase(
+  actorId: string,
+  caseId: string,
+  reason: string,
+) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  await requirePeaceForumPresident(actor);
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 4) {
+    throw new CaseModuleError(
+      "Provide a reason of at least four characters for deleting the case.",
+      400,
+      "VALIDATION_FAILED",
+    );
+  }
+  const record = await prisma.disciplinaryCase.findFirst({
+    where: { id: caseId, deletedAt: null },
+    select: { id: true, caseNumber: true, campusId: true },
+  });
+  if (!record) {
+    throw new CaseModuleError("Disciplinary case not found.", 404, "CASE_NOT_FOUND");
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.disciplinaryCase.update({
+      where: { id: caseId },
+      data: { deletedAt: new Date(), deletedById: actorId },
+    });
+    await recordHistory(tx, {
+      caseId,
+      campusId: record.campusId,
+      caseNumber: record.caseNumber,
+      actorId,
+      action: "CASE_DELETED",
+      detail: { reason: cleanReason },
+    });
+  });
+  return { ok: true };
 }

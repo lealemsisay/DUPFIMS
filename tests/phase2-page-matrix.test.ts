@@ -35,6 +35,7 @@ test("dashboard route access matrix matches each role's permissions", () => {
       // Every authenticated account may view its own audit history; the
       // backend restricts the records themselves.
       "audit-logs": true,
+      "forwarded-cases": has("case:forwarded:read"),
     };
     assert.deepEqual(
       Object.keys(expected).sort(),
@@ -66,13 +67,14 @@ test("university leadership route visibility is intentional and restricted", () 
   const chair = expectedRolePermissions["President's Office Chairman"];
   assert.equal(canAccessDashboardRoute("audit-logs", chair), true);
   assert.equal(canAccessDashboardRoute("users", chair), true);
-  assert.equal(canAccessDashboardRoute("account-approvals", chair), true);
+  assert.equal(canAccessDashboardRoute("account-approvals", chair), false);
   assert.equal(canAccessDashboardRoute("cases", chair), false);
   assert.equal(canAccessDashboardRoute("students", chair), false);
 
   const president = expectedRolePermissions["University President"];
   assert.equal(canAccessDashboardRoute("cases", president), false);
   assert.equal(canAccessDashboardRoute("users", president), false);
+  assert.equal(canAccessDashboardRoute("account-approvals", president), true);
   assert.equal(canAccessDashboardRoute("audit-logs", president), true);
   assert.equal(canAccessDashboardRoute("reports", president), true);
 

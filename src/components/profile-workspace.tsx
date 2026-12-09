@@ -11,6 +11,8 @@ import {
   Trash2,
   UserRound,
 } from "lucide-react";
+import { ReadableErrorAlert } from "./readable-error-alert";
+import { apiError } from "@/lib/readable-errors";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
@@ -71,8 +73,8 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   const result = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!response.ok) throw new Error(result?.error ?? "The request could not be completed.");
-  if (!result) throw new Error("The server returned an invalid response.");
+  if (!response.ok) throw apiError(response.status, result, result?.error ?? "The request could not be completed.");
+  if (!result) throw apiError(response.status, null, "The server returned an invalid response.", "Server Error");
   return result;
 }
 
@@ -234,7 +236,7 @@ export function ProfileWorkspace() {
 
   return (
     <div className="profile-workspace">
-      {error ? <p className="user-alert is-error">{error}</p> : null}
+      {error ? <ReadableErrorAlert message={error} /> : null}
       {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
       <section className="profile-heading">
@@ -510,7 +512,7 @@ export function ProfileWorkspace() {
             </label>
           </div>
           <p className="user-field-hint">Use 6 to 12 characters for the new password.</p>
-          {passwordError ? <p className="user-alert is-error">{passwordError}</p> : null}
+          {passwordError ? <ReadableErrorAlert message={passwordError} category="Validation Error" /> : null}
           <div className="user-dialog-actions">
             <button type="submit" className="user-primary-button" disabled={passwordBusy}>
               {passwordBusy ? "Changing…" : "Change password"}

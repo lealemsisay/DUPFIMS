@@ -29,6 +29,7 @@ const permissionDefinitions = [
   ["student:import", "Import student records and provision their accounts."],
   ["case:read", "View disciplinary case records in authorized campuses."],
   ["case:manage", "Create and manage disciplinary cases."],
+  ["case:forwarded:read", "View disciplinary cases forwarded by the Peace Forum President."],
   ["information:read", "View information submissions."],
   ["information:submit", "Submit information for review."],
   ["information:manage", "Review and manage information submissions."],
@@ -248,7 +249,9 @@ const roleDefinitions = [
       "messages:broadcast",
       "reports:read",
       "audit:read",
+      "users:approve", // sole authority for pending-account decisions
       "profile:contact:read",
+      "case:forwarded:read",
     ],
   },
   {
@@ -267,6 +270,7 @@ const roleDefinitions = [
       "reports:manage",
       "audit:read",
       "users:read",
+      "case:forwarded:read",
     ],
   },
   {
@@ -285,7 +289,7 @@ const roleDefinitions = [
       // President's Office: account creation + authorization (not PF President)
       "users:read",
       "users:request",
-      "users:approve",
+      // Account-request approval belongs exclusively to University President.
       "audit:read",
       "profile:contact:read",
     ],

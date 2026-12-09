@@ -24,6 +24,7 @@ export const dashboardRoutePermissions = {
   settings: ["customfields:manage"],
   profile: ["dashboard:read"],
   "audit-logs": [],
+  "forwarded-cases": ["case:forwarded:read"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type DashboardRoute = keyof typeof dashboardRoutePermissions;

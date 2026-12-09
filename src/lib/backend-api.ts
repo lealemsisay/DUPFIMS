@@ -13,6 +13,8 @@ export type AppSession = {
     customFieldsPending: boolean;
     roles: string[];
     permissions: string[];
+    hasPhoto?: boolean;
+    photoUpdatedAt?: string | null;
   };
 };
 

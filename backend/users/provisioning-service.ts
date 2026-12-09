@@ -690,7 +690,7 @@ export async function createPendingProvisioning(
 export async function approveProvisioning(
   requestId: string,
   actorId: string,
-  reason = "Approved by President's Office Chairman.",
+  reason = "Approved by University President.",
 ) {
   try {
     return await decideAccountRequest(requestId, actorId, "APPROVED", reason);

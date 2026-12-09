@@ -1,9 +1,12 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
 import { RowActionMenu } from "./row-action-menu";
+
+const CHUNK_SIZE = 10;
 
 type Person = { id: string; fullName: string; username: string };
 type Submission = {
@@ -79,10 +82,13 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
   const [list, setList] = useState<ListResult>();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(1); // last loaded chunk
+  const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const requestSeq = useRef(0);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Submission>();
@@ -92,25 +98,39 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
   const [viewing, setViewing] = useState<Submission>();
   const [note, setNote] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (pageNum = 1, reset = true) => {
+    const seq = ++requestSeq.current;
+    if (reset) { setLoading(true); setLoadingMore(false); }
+    else { setLoadingMore(true); }
     setError("");
     try {
-      const params = new URLSearchParams({ page: String(page), pageSize: "10" });
+      const params = new URLSearchParams({ page: String(pageNum), pageSize: String(CHUNK_SIZE) });
       if (search.trim()) params.set("q", search.trim());
       if (status) params.set("status", status);
       const [opts, result] = await Promise.all([
         infoRequest<Options>("/api/information/options"),
         infoRequest<ListResult>(`/api/information?${params.toString()}`),
       ]);
+      if (seq !== requestSeq.current) return;
       setOptions(opts);
-      setList(result);
+      setList((prev) => {
+        if (reset || !prev) return result;
+        const seen = new Set(prev.items.map((item) => item.id));
+        return {
+          ...result,
+          items: [...prev.items, ...result.items.filter((item) => !seen.has(item.id))],
+        };
+      });
+      setPage(result.page);
+      setHasMore(result.page * result.pageSize < result.total);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load information.");
+      if (seq === requestSeq.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to load information.");
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) { if (reset) setLoading(false); else setLoadingMore(false); }
     }
-  }, [page, search, status]);
+  }, [search, status]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -199,7 +219,11 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
     }
   }
 
-  const totalPages = list ? Math.max(1, Math.ceil(list.total / list.pageSize)) : 1;
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    void load(page + 1, false);
+  }, [hasMore, load, loading, loadingMore, page]);
+
   const canEdit = (item: Submission) =>
     item.createdById === currentUserId &&
     (item.status === "RETURNED" || item.status === "DETAILS_REQUESTED");
@@ -241,14 +265,12 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
             placeholder="Search title, description or ID"
             value={search}
             onChange={(event) => {
-              setPage(1);
               setSearch(event.target.value);
             }}
           />
           <select
             value={status}
             onChange={(event) => {
-              setPage(1);
               setStatus(event.target.value);
             }}
           >
@@ -306,11 +328,13 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
             </tbody>
           </table>
         </div>
-        <div className="user-dialog-actions" style={{ padding: 12 }}>
-          <button className="user-secondary-button" type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>Page {page} of {totalPages}</span>
-          <button className="user-secondary-button" type="button" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
-        </div>
+        <InfiniteScrollSentinel
+          hasMore={hasMore}
+          loading={loadingMore}
+          onLoadMore={loadMore}
+          loadedCount={list?.items.length ?? 0}
+          totalCount={list?.total ?? 0}
+        />
       </section>
 
       {formOpen ? (

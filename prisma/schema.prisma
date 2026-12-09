@@ -133,6 +133,9 @@ model User {
   studentHistoryEntries           StudentHistory[]                 @relation("StudentHistoryActor")
   createdCases                    DisciplinaryCase[]               @relation("CaseCreatedBy")
   updatedCases                    DisciplinaryCase[]               @relation("CaseUpdatedBy")
+  deletedCases                    DisciplinaryCase[]               @relation("CaseDeletedBy")
+  caseForwardsSent                CaseForward[]                    @relation("CaseForwardSender")
+  caseForwardsReceived            CaseForward[]                    @relation("CaseForwardRecipient")
   caseHistoryEntries              CaseHistory[]                    @relation("CaseHistoryActor")
   caseEvidenceUploads             CaseEvidence[]                   @relation("CaseEvidenceUploader")
   caseInvestigations              CaseInvestigator[]               @relation("CaseInvestigatorUser")
@@ -410,7 +413,15 @@ model CustomFieldAnswer {
 model DisciplinaryCase {
   id              String                 @id @default(cuid())
   caseNumber      String                 @unique
-  studentId       String
+  // Optional link to an existing student record. Cases for students who are
+  // not in the student database store the entered details inline below.
+  studentId       String?
+  studentName     String?
+  studentNumber   String?
+  studentPhone    String?
+  studentSex      StudentSex?
+  studentBlock    String?
+  studentDormitory String?
   campusId        String
   status          DisciplinaryCaseStatus @default(REGISTERED)
   caseType        String                 @default("General")
@@ -427,22 +438,45 @@ model DisciplinaryCase {
   resolvedAt      DateTime?
   createdById     String?
   updatedById     String?
+  deletedAt       DateTime?
+  deletedById     String?
   createdAt       DateTime               @default(now())
   updatedAt       DateTime               @updatedAt
-  student         Student                @relation(fields: [studentId, campusId], references: [id, campusId], onDelete: Restrict)
+  student         Student?               @relation(fields: [studentId], references: [id], onDelete: SetNull)
   campus          Campus                 @relation(fields: [campusId], references: [id], onDelete: Restrict)
   createdBy       User?                  @relation("CaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedBy       User?                  @relation("CaseUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  deletedBy       User?                  @relation("CaseDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
   history         CaseHistory[]
   evidence        CaseEvidence[]
   investigators   CaseInvestigator[]
   resolvers       CaseResolver[]
+  forwards        CaseForward[]
 
   @@index([campusId, status])
   @@index([studentId])
+  @@index([studentNumber])
   @@index([caseType])
   @@index([incidentDate])
   @@index([createdById])
+  @@index([deletedAt])
+}
+
+model CaseForward {
+  id            String           @id @default(cuid())
+  caseId        String
+  forwardedById String
+  recipientId   String
+  note          String?
+  readAt        DateTime?
+  createdAt     DateTime         @default(now())
+  case          DisciplinaryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  forwardedBy   User             @relation("CaseForwardSender", fields: [forwardedById], references: [id], onDelete: Restrict)
+  recipient     User             @relation("CaseForwardRecipient", fields: [recipientId], references: [id], onDelete: Restrict)
+
+  @@unique([caseId, recipientId])
+  @@index([recipientId, createdAt])
+  @@index([caseId])
 }
 
 model CaseHistory {

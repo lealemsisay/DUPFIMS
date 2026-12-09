@@ -644,17 +644,21 @@ test("System Administrator does not automatically access confidential disciplina
   assertStatus(ev, 403, "system admin evidence denied");
 });
 
-test("campus access is enforced: campus-scoped user cannot read another campus's case", async () => {
+test("PF roles see cases from every campus while users without case permission stay denied", async () => {
   // case on campus B
   const stuB = await createStudent(presidentCookie, "STU-CAMP-B", campusB.id);
   const cB = await createCase(presidentCookie, stuB.studentId);
 
-  // secretary scoped to campus A
+  // secretary scoped to campus A is still an authorized PF user: read is PF-wide
   const detail = await request(`/api/cases/${cB.id}`, { cookie: campusCookie });
-  assertStatus(detail, 404, "campus-scoped read denied");
+  assertStatus(detail, 200, "authorized PF read is not campus limited");
   const list = await request("/api/cases?pageSize=100", { cookie: campusCookie });
   const listBody = (await list.json()) as { cases: any[] };
-  assert.ok(!listBody.cases.some((x) => x.id === cB.id), "campus B case hidden from campus A user");
+  assert.ok(listBody.cases.some((x) => x.id === cB.id), "campus B case visible to authorized PF user");
+
+  // Confidentiality outside the authorized Peace Forum roles is preserved.
+  assertStatus(await request(`/api/cases/${cB.id}`, { cookie: memberCookie }), 403, "non-PF user denied");
+  assertStatus(await request("/api/cases", { cookie: memberCookie }), 403, "non-PF list denied");
 });
 
 test("assigned investigator is recorded; investigator must be authorized for the campus", async () => {

@@ -11,9 +11,19 @@ export default async function CaseDetailPage({
   const { caseId } = await params;
   const session = await getAppSession();
   if (!session?.user.id) redirect("/");
-  if (!canAccessDashboardRoute("cases", session.user.permissions)) notFound();
+  const canReadCases = canAccessDashboardRoute("cases", session.user.permissions);
+  const canReadForwarded = session.user.permissions.includes("case:forwarded:read");
+  if (!canReadCases && !canReadForwarded) notFound();
 
   const canManage = session.user.permissions.includes("case:manage");
+  const isPeaceForumPresident = session.user.roles.includes("Peace Forum President");
 
-  return <CasesDetail caseId={caseId} canManage={canManage} />;
+  return (
+    <CasesDetail
+      caseId={caseId}
+      canManage={canManage}
+      canForward={canManage && isPeaceForumPresident}
+      canDelete={canManage && isPeaceForumPresident}
+    />
+  );
 }

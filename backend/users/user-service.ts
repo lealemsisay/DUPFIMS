@@ -1,4 +1,4 @@
-import { hashPassword } from "../../src/lib/password";
+﻿import { hashPassword } from "../../src/lib/password";
 import { prisma } from "../prisma";
 import {
   changeUserRole,
@@ -125,7 +125,7 @@ async function getMutableUser(
   if (!user) throw new UserManagementError("User account not found.", 404);
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -156,9 +156,15 @@ async function getVisibleManagedUser(
     visibleRoleNamesFor(actorRole),
   );
   if (!user) throw new UserManagementError("User account not found.", 404);
+  if (
+    user.roles.some(({ role }) => role.name === "System Administrator") &&
+    actorRole !== "System Administrator"
+  ) {
+    throw new UserManagementError("User account not found.", 404);
+  }
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -390,7 +396,7 @@ export async function renameManagedUser(
   if (!user) throw new UserManagementError("User account not found.", 404);
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -419,7 +425,7 @@ export async function changeUserRoleAuthorized(
   }
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the University President can decide account requests.",
       403,
     );
   }

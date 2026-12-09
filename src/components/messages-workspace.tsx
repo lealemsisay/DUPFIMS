@@ -10,9 +10,13 @@ import {
   Search,
   Send,
   ShieldCheck,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
+import { ProfilePhotoImage } from "./profile-photo-image";
+import { ReadableErrorAlert } from "./readable-error-alert";
+import { apiError } from "@/lib/readable-errors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -142,9 +146,9 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const result = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!response.ok) {
-    throw new Error(result?.error ?? "The request could not be completed.");
+    throw apiError(response.status, result, result?.error ?? "The request could not be completed.");
   }
-  if (!result) throw new Error("The server returned an invalid response.");
+  if (!result) throw apiError(response.status, null, "The server returned an invalid response.", "Server Error");
   return result;
 }
 
@@ -208,6 +212,12 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
   const [sending, setSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // Keeps the polling loop stable while still refreshing whichever conversation
+  // is currently open. Rebuilding the interval on every thread update made
+  // delivery timing depend on render churn.
+  const activeThreadIdRef = useRef<string | null>(null);
+  const threadLoadSeqRef = useRef(0);
+  const threadRefreshSeqRef = useRef(0);
 
   const [composeOpen, setComposeOpen] = useState(false);
   const [recipients, setRecipients] = useState<RecipientList | null>(null);
@@ -222,6 +232,10 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({});
   const [approvalBusy, setApprovalBusy] = useState<string>();
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [selectedNewMembers, setSelectedNewMembers] = useState<string[]>([]);
+  const [addingMembers, setAddingMembers] = useState(false);
+  const [addMemberError, setAddMemberError] = useState<string>();
 
   const canSend = list?.canSend ?? false;
   const canApprove = list?.canApprove ?? false;
@@ -242,12 +256,52 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     }
   }, []);
 
+  // Scroll only the message-history pane. `scrollIntoView` can also scroll
+  // ancestor/page containers, which breaks the fixed-composer layout.
+  const scrollMessagesToBottom = useCallback(() => {
+    const container = messagesEndRef.current?.closest(".messaging-messages") as HTMLElement | null;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, []);
+
+  const refreshThread = useCallback(async (conversationId: string) => {
+    const requestId = ++threadRefreshSeqRef.current;
+    try {
+      const container = messagesEndRef.current?.closest(".messaging-messages") as HTMLElement | null;
+      const nearBottom =
+        !container ||
+        container.scrollTop + container.clientHeight >= container.scrollHeight - 120;
+      const data = await apiJson<ConversationThread>(
+        `/api/messaging/conversations/${conversationId}`,
+      );
+      // A slower poll response must never replace a conversation the user has
+      // since switched to, or an older refresh with a newer one.
+      if (
+        activeThreadIdRef.current !== conversationId ||
+        requestId !== threadRefreshSeqRef.current
+      ) {
+        return;
+      }
+      setThread(data);
+      // Keep following the newest group message unless the reader scrolled up.
+      if (nearBottom) {
+        window.setTimeout(scrollMessagesToBottom, 30);
+      }
+    } catch {
+      /* keep the last rendered thread on transient refresh failures */
+    }
+  }, [scrollMessagesToBottom]);
+
   const loadThread = useCallback(async (conversationId: string) => {
+    // Point polling at the new conversation immediately, before the request
+    // finishes, so an older in-flight refresh cannot overwrite it.
+    activeThreadIdRef.current = conversationId;
+    const requestId = ++threadLoadSeqRef.current;
     setLoadingThread(true);
     try {
       const data = await apiJson<ConversationThread>(
         `/api/messaging/conversations/${conversationId}`,
       );
+      if (requestId !== threadLoadSeqRef.current) return;
       setThread(data);
       setMobileView("thread");
       setError(undefined);
@@ -255,16 +309,17 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
         method: "PATCH",
         body: JSON.stringify({}),
       }).catch(() => undefined);
+      if (requestId !== threadLoadSeqRef.current) return;
       await loadConversations();
-      window.setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ block: "end" });
-      }, 30);
+      window.setTimeout(scrollMessagesToBottom, 30);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to open this conversation.");
+      if (requestId === threadLoadSeqRef.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to open this conversation.");
+      }
     } finally {
-      setLoadingThread(false);
+      if (requestId === threadLoadSeqRef.current) setLoadingThread(false);
     }
-  }, [loadConversations]);
+  }, [loadConversations, scrollMessagesToBottom]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadConversations(), 0);
@@ -272,16 +327,60 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
   }, [loadConversations]);
 
   useEffect(() => {
+    activeThreadIdRef.current = thread?.id ?? null;
+  }, [thread?.id]);
+
+  // The chat panel is always visible, including when the mobile keyboard opens:
+  // track the visual viewport instead of relying on the layout viewport alone.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const root = document.documentElement;
+    const sync = () => {
+      root.style.setProperty(
+        "--messaging-visible-height",
+        `${Math.round(viewport.height)}px`,
+      );
+    };
+    sync();
+    viewport.addEventListener("resize", sync);
+    viewport.addEventListener("scroll", sync);
+    return () => {
+      viewport.removeEventListener("resize", sync);
+      viewport.removeEventListener("scroll", sync);
+      root.style.removeProperty("--messaging-visible-height");
+    };
+  }, []);
+
+  useEffect(() => {
+    // Reliable, short polling is used instead of trusting a single request:
+    // every participant sees new group messages within a few seconds even when
+    // the server has no persistent connection. Pause while the tab is hidden.
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       void loadConversations();
-      if (thread) {
-        apiJson<ConversationThread>(`/api/messaging/conversations/${thread.id}`)
-          .then((data) => setThread(data))
-          .catch(() => undefined);
-      }
-    }, 15000);
+      const conversationId = activeThreadIdRef.current;
+      if (conversationId) void refreshThread(conversationId);
+    }, 3000);
     return () => window.clearInterval(timer);
-  }, [loadConversations, thread]);
+  }, [loadConversations, refreshThread]);
+
+  // New group messages should appear as soon as the recipient returns to the
+  // tab, without recreating the group or waiting for the poll interval.
+  useEffect(() => {
+    function refresh() {
+      if (document.visibilityState === "hidden") return;
+      void loadConversations();
+      const conversationId = activeThreadIdRef.current;
+      if (conversationId) void refreshThread(conversationId);
+    }
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadConversations, refreshThread]);
 
   const loadRecipients = useCallback(async () => {
     try {
@@ -462,11 +561,32 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     );
   }
 
+  async function addGroupMembers() {
+    if (!thread || selectedNewMembers.length === 0) return;
+    setAddingMembers(true);
+    setAddMemberError(undefined);
+    try {
+      await apiJson(`/api/messaging/conversations/${thread.id}/participants`, {
+        method: "POST",
+        body: JSON.stringify({ participantIds: selectedNewMembers }),
+      });
+      setSelectedNewMembers([]);
+      setAddMemberOpen(false);
+      setNotice("Member(s) added to the group conversation.");
+      await refreshThread(thread.id);
+      await loadConversations();
+    } catch (cause) {
+      setAddMemberError(cause instanceof Error ? cause.message : "Unable to add members.");
+    } finally {
+      setAddingMembers(false);
+    }
+  }
+
   return (
     <div className="messaging-workspace">
       {error ? (
-        <div className="user-alert is-error" role="alert">
-          {error}
+        <div className="readable-error-wrapper">
+          <ReadableErrorAlert message={error} />
           <button type="button" onClick={() => setError(undefined)} aria-label="Dismiss">
             <X size={14} />
           </button>
@@ -620,7 +740,13 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                       {conversation.type === "GROUP" ? (
                         <Users size={18} />
                       ) : (
-                        initials(other?.fullName ?? conversation.displayName)
+                        <ProfilePhotoImage
+                          userId={other?.id ?? ""}
+                          hasPhoto={other?.hasPhoto}
+                          name={other?.fullName ?? conversation.displayName}
+                          size={32}
+                          fallback={initials(other?.fullName ?? conversation.displayName)}
+                        />
                       )}
                     </span>
                     <span className="messaging-conversation-body">
@@ -674,11 +800,18 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                   {thread.type === "GROUP" ? (
                     <Users size={18} />
                   ) : (
-                    initials(
-                      thread.participants.find(
-                        (participant) => participant.userId !== currentUserId,
-                      )?.fullName ?? thread.displayName,
-                    )
+                    (() => {
+                      const other = thread.participants.find((participant) => participant.userId !== currentUserId);
+                      return (
+                        <ProfilePhotoImage
+                          userId={other?.id ?? other?.userId ?? ""}
+                          hasPhoto={other?.hasPhoto}
+                          name={other?.fullName ?? thread.displayName}
+                          size={32}
+                          fallback={initials(other?.fullName ?? thread.displayName)}
+                        />
+                      );
+                    })()
                   )}
                 </span>
                 <div className="messaging-thread-title">
@@ -698,6 +831,86 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                   <ShieldCheck size={14} /> Group messages you send here are delivered after Peace
                   Forum President approval.
                 </p>
+              ) : null}
+
+              {thread.type === "GROUP" &&
+              canSend &&
+              thread.participants.find((participant) => participant.userId === currentUserId)
+                ?.isAdmin ? (
+                <div className="group-member-tools">
+                  <button
+                    type="button"
+                    className="user-secondary-button"
+                    onClick={() => {
+                      setAddMemberOpen((open) => !open);
+                      setAddMemberError(undefined);
+                      if (!recipients) void loadRecipients();
+                    }}
+                    aria-expanded={addMemberOpen}
+                  >
+                    <UserPlus size={13} /> Add member
+                  </button>
+                  {addMemberOpen ? (
+                    <div className="group-member-picker">
+                      {addMemberError ? (
+                        <ReadableErrorAlert message={addMemberError} />
+                      ) : null}
+                      <div className="group-member-options">
+                        {(recipients?.recipients ?? [])
+                          .filter(
+                            (recipient) =>
+                              !thread.participants.some(
+                                (participant) => participant.userId === recipient.id,
+                              ),
+                          )
+                          .map((recipient) => (
+                            <label key={recipient.id} className="messaging-recipient">
+                              <input
+                                type="checkbox"
+                                checked={selectedNewMembers.includes(recipient.id)}
+                                onChange={() =>
+                                  setSelectedNewMembers((current) =>
+                                    current.includes(recipient.id)
+                                      ? current.filter((id) => id !== recipient.id)
+                                      : [...current, recipient.id],
+                                  )
+                                }
+                              />
+                              <span>
+                                <strong>{recipient.fullName}</strong>
+                                <span className="user-table-secondary">@{recipient.username}</span>
+                              </span>
+                            </label>
+                          ))}
+                        {(recipients?.recipients ?? []).every((recipient) =>
+                          thread.participants.some((participant) => participant.userId === recipient.id),
+                        ) ? (
+                          <p className="messaging-empty">Every available recipient is already a member.</p>
+                        ) : null}
+                      </div>
+                      <div className="user-dialog-actions">
+                        <button
+                          type="button"
+                          className="user-secondary-button"
+                          onClick={() => {
+                            setAddMemberOpen(false);
+                            setSelectedNewMembers([]);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="user-primary-button"
+                          onClick={() => void addGroupMembers()}
+                          disabled={addingMembers || selectedNewMembers.length === 0}
+                        >
+                          {addingMembers ? "Adding…" : `Add ${selectedNewMembers.length || ""} member${selectedNewMembers.length === 1 ? "" : "s"}`}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
 
               <div className="messaging-messages">
@@ -982,7 +1195,7 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                         onChange={() => toggleRecipient(recipient.id)}
                       />
                       <span className="messaging-avatar" aria-hidden="true">
-                        {initials(recipient.fullName)}
+                        <ProfilePhotoImage userId={recipient.id} hasPhoto={recipient.hasPhoto} name={recipient.fullName} size={32} fallback={initials(recipient.fullName)} />
                       </span>
                       <span>
                         <strong>{recipient.fullName}</strong>

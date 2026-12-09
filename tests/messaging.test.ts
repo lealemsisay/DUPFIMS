@@ -324,9 +324,8 @@ test("university leadership can broadcast without approval", async () => {
 });
 
 let broadcastConversationId: string;
-let firstPendingId: string;
 
-test("Peace Forum Vice President group broadcasts wait for President approval", async () => {
+test("Peace Forum Vice President group messages are delivered immediately without approval", async () => {
   const created = await request("/api/messaging/conversations", {
     method: "POST",
     cookie: pfVicePresidentCookie,
@@ -336,22 +335,21 @@ test("Peace Forum Vice President group broadcasts wait for President approval", 
       participantIds: [secretary.id, member.id],
     },
   });
-  assertStatus(created, 201, "create broadcast group");
+  assertStatus(created, 201, "create group");
   const createdBody = (await created.json()) as { conversation: { id: string } };
   broadcastConversationId = createdBody.conversation.id;
 
-  const pending = await request(
+  const sent = await request(
     `/api/messaging/conversations/${broadcastConversationId}/messages`,
     {
       method: "POST",
       cookie: pfVicePresidentCookie,
-      body: { body: "First broadcast draft" },
+      body: { body: "First group update" },
     },
   );
-  assertStatus(pending, 201, "send broadcast draft");
-  const pendingBody = (await pending.json()) as { id: string; status: string };
-  firstPendingId = pendingBody.id;
-  assert.equal(pendingBody.status, "PENDING");
+  assertStatus(sent, 201, "send group message");
+  const sentBody = (await sent.json()) as { id: string; status: string };
+  assert.equal(sentBody.status, "APPROVED", "group chat does not wait for approval");
 
   const memberThread = await request(
     `/api/messaging/conversations/${broadcastConversationId}`,
@@ -359,14 +357,40 @@ test("Peace Forum Vice President group broadcasts wait for President approval", 
   );
   assertStatus(memberThread, 200, "member thread");
   const memberThreadBody = (await memberThread.json()) as {
-    messages: Array<{ body: string }>;
+    messages: Array<{ id: string; body: string; status: string }>;
+  };
+  const delivered = memberThreadBody.messages.find(
+    (message) => message.id === sentBody.id,
+  );
+  assert.equal(delivered?.status, "APPROVED");
+  assert.equal(delivered?.body, "First group update");
+
+  const approvals = await request("/api/messaging/approvals", {
+    cookie: pfPresidentCookie,
+  });
+  assertStatus(approvals, 200, "approval queue");
+  const approvalsBody = (await approvals.json()) as {
+    messages: Array<{ id: string }>;
   };
   assert.equal(
-    memberThreadBody.messages.some((message) => message.body === "First broadcast draft"),
+    approvalsBody.messages.some((message) => message.id === sentBody.id),
     false,
-    "pending broadcast must not be delivered to members",
+    "ordinary group messages never enter the approval queue",
   );
+});
 
+test("the broadcast approval flow still returns and approves explicitly pending messages", async () => {
+  // Ordinary group chat bypasses approval, but announcements created as pending
+  // broadcasts keep the existing return/approve workflow.
+  const returnedDraft = await prisma.chatMessage.create({
+    data: {
+      conversationId: broadcastConversationId,
+      senderId: pfVicePresident.id,
+      body: "First broadcast draft",
+      status: "PENDING",
+    },
+    select: { id: true },
+  });
   const approvals = await request("/api/messaging/approvals", {
     cookie: pfPresidentCookie,
   });
@@ -374,12 +398,14 @@ test("Peace Forum Vice President group broadcasts wait for President approval", 
   const approvalsBody = (await approvals.json()) as {
     messages: Array<{ id: string; conversation: { title: string | null } }>;
   };
-  const queued = approvalsBody.messages.find((message) => message.id === firstPendingId);
+  const queued = approvalsBody.messages.find(
+    (message) => message.id === returnedDraft.id,
+  );
   assert.ok(queued, "pending broadcast appears in the approval queue");
   assert.equal(queued.conversation.title, "All campuses update");
 
   const missingReason = await request(
-    `/api/messaging/messages/${firstPendingId}/approval`,
+    `/api/messaging/messages/${returnedDraft.id}/approval`,
     { method: "PATCH", cookie: pfPresidentCookie, body: { action: "RETURN" } },
   );
   assert.equal(missingReason.status, 400);
@@ -387,7 +413,7 @@ test("Peace Forum Vice President group broadcasts wait for President approval", 
   assert.equal(missingReasonBody.code, "REASON_REQUIRED");
 
   const returned = await request(
-    `/api/messaging/messages/${firstPendingId}/approval`,
+    `/api/messaging/messages/${returnedDraft.id}/approval`,
     {
       method: "PATCH",
       cookie: pfPresidentCookie,
@@ -410,27 +436,22 @@ test("Peace Forum Vice President group broadcasts wait for President approval", 
     messages: Array<{ id: string; status: string; approvalReason: string | null }>;
   };
   const returnedMessage = senderThreadBody.messages.find(
-    (message) => message.id === firstPendingId,
+    (message) => message.id === returnedDraft.id,
   );
   assert.equal(returnedMessage?.status, "RETURNED");
   assert.equal(returnedMessage?.approvalReason, "Please add the campus schedule.");
-});
 
-test("an approved broadcast is delivered to all participants", async () => {
-  const pending = await request(
-    `/api/messaging/conversations/${broadcastConversationId}/messages`,
-    {
-      method: "POST",
-      cookie: pfVicePresidentCookie,
-      body: { body: "Second broadcast, final version" },
+  const finalDraft = await prisma.chatMessage.create({
+    data: {
+      conversationId: broadcastConversationId,
+      senderId: pfVicePresident.id,
+      body: "Second broadcast, final version",
+      status: "PENDING",
     },
-  );
-  assertStatus(pending, 201, "send second broadcast draft");
-  const pendingBody = (await pending.json()) as { id: string; status: string };
-  assert.equal(pendingBody.status, "PENDING");
-
+    select: { id: true },
+  });
   const approved = await request(
-    `/api/messaging/messages/${pendingBody.id}/approval`,
+    `/api/messaging/messages/${finalDraft.id}/approval`,
     { method: "PATCH", cookie: pfPresidentCookie, body: { action: "APPROVE" } },
   );
   assertStatus(approved, 200, "approve broadcast");
@@ -453,10 +474,11 @@ test("an approved broadcast is delivered to all participants", async () => {
       (message) =>
         message.body === "Second broadcast, final version" && message.status === "APPROVED",
     ),
+    "an approved pending message is delivered to participants",
   );
 
   const audit = await prisma.auditLog.findFirst({
-    where: { action: "CHAT_MESSAGE_APPROVED", entityId: pendingBody.id },
+    where: { action: "CHAT_MESSAGE_APPROVED", entityId: finalDraft.id },
   });
   assert.ok(audit, "approval is audited");
 });

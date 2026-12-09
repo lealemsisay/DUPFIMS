@@ -29,7 +29,7 @@ const origin = "http://localhost:3000";
 let server: Server | undefined;
 let baseUrl: string;
 let presidentId: string;
-let chairmanId: string;
+let universityPresidentId: string;
 
 
 function post(path: string, body: unknown, cookies?: string) {
@@ -84,21 +84,21 @@ before(async () => {
       roleName: "Peace Forum President",
     })
   ).id;
-  chairmanId = (
+  universityPresidentId = (
     await provisionLeadershipUser({
-      fullName: "President's Office Chairman",
-      username: "chairman",
-      email: "chairman@test.local",
-      roleName: "President's Office Chairman",
+      fullName: "University President",
+      username: "universitypresident",
+      email: "universitypresident@test.local",
+      roleName: "University President",
     })
   ).id;
   const approved = await submitRequest("approvedlogin", "Peace Forum President");
-  await decideRequest(approved.id, chairmanId, true, {
+  await decideRequest(approved.id, universityPresidentId, true, {
     decision: "APPROVED",
     reason: "Approved for login verification.",
   });
   const rejected = await submitRequest("rejectedlogin", "Peace Forum President");
-  await decideRequest(rejected.id, chairmanId, true, {
+  await decideRequest(rejected.id, universityPresidentId, true, {
     decision: "REJECTED",
     reason: "Not needed.",
   });

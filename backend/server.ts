@@ -238,6 +238,75 @@ async function requireCustomFields(
 }
 
 app.disable("x-powered-by");
+
+// Comprehensive API outcome auditing. Authentication + authorization failures
+// are recorded without request bodies, credentials, query strings, or response
+// payloads; audit-access records created by successful handlers remain separate.
+function affectedUserOrRecordId(request: Request, path: string): string | null {
+  if (request.params?.userId && typeof request.params.userId === "string") return request.params.userId;
+  if (request.params?.requestId && typeof request.params.requestId === "string") return request.params.requestId;
+  const segments = path.split("/").filter(Boolean);
+  if (segments[0] !== "api") return null;
+  if (segments[1] === "users" && segments[2]) return segments[2];
+  if (segments[1] === "profile") {
+    if (segments[2] === "photo") return segments[3] ?? null;
+    if (["directory", "executive-members", "photo"].includes(segments[2] ?? "")) return null;
+    return segments[2] ?? null;
+  }
+  if (segments[1] === "account-requests" && segments[2]) return segments[2];
+  return null;
+}
+
+// Failure-audit writes are serialized and bounded so a burst of expected 4xx
+// responses in tests or UI cannot exhaust the Prisma connection pool and starve
+// real request transactions.
+let auditQueue: Promise<unknown> = Promise.resolve();
+let auditQueueDepth = 0;
+const MAX_PENDING_AUDIT_WRITES = 25;
+
+app.use((request, response, next) => {
+  response.on("finish", () => {
+    const statusCode = response.statusCode;
+    if (statusCode < 400) return;
+    const path = request.originalUrl.split("?")[0] || request.path;
+    if (path === "/api/auth/login" && statusCode === 401) return; // LOGIN_FAILED already recorded
+    const action =
+      statusCode === 403 ? "AUTHORIZATION_FAILED" :
+      statusCode === 401 ? "AUTHENTICATION_FAILED" :
+      statusCode === 409 ? "REQUEST_CONFLICT" :
+      statusCode === 400 || statusCode === 422 ? "REQUEST_VALIDATION_FAILED" :
+      "REQUEST_FAILED";
+    const affectedId = affectedUserOrRecordId(request, path);
+    if (auditQueueDepth >= MAX_PENDING_AUDIT_WRITES) return; // drop under extreme load; never block real requests
+    auditQueueDepth += 1;
+    auditQueue = auditQueue
+      .then(() =>
+        prisma.auditLog.create({
+          data: {
+            actorId: request.authenticatedUser?.id ?? null,
+            action,
+            entityType: affectedId ? (path.includes("/account-requests/") ? "UserAccountRequest" : "User") : "Api",
+            entityId: affectedId,
+            detail: {
+              method: request.method,
+              path,
+              statusCode,
+              outcome: "failed",
+              targetUserId: affectedId,
+              actorId: request.authenticatedUser?.id ?? null,
+              timestamp: new Date().toISOString(),
+            },
+          },
+        }),
+      )
+      .catch(() => undefined) // never replace the actual API error with audit-write failure
+      .finally(() => {
+        auditQueueDepth -= 1;
+      });
+  });
+  next();
+});
+
 app.use(express.json({ limit: "40mb" }));
 
 app.get("/api/health", (_request, response) => {
@@ -435,6 +504,10 @@ app.get("/api/auth/session", requireSession, async (request, response, next) => 
     const customFieldsPending = await hasPendingRequiredFields(
       request.authenticatedUser!.id,
     );
+    const profilePhoto = await prisma.user.findUnique({
+      where: { id: request.authenticatedUser!.id },
+      select: { profilePhotoUpdatedAt: true },
+    });
     response.setHeader("Cache-Control", "private, no-store");
     response.json({
       user: {
@@ -444,6 +517,8 @@ app.get("/api/auth/session", requireSession, async (request, response, next) => 
         name: request.authenticatedUser?.fullName,
         mustChangePassword: request.authenticatedUser?.mustChangePassword,
         customFieldsPending,
+        hasPhoto: Boolean(profilePhoto?.profilePhotoUpdatedAt),
+        photoUpdatedAt: profilePhoto?.profilePhotoUpdatedAt?.toISOString() ?? null,
         roles: request.authenticatedUser?.roles.map(({ name }) => name) ?? [],
         permissions: [
           ...new Set(

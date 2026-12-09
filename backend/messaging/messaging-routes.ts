@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z, ZodError } from "zod";
 import {
   MessagingError,
+  addConversationParticipants,
   canApproveMessages,
   createConversation,
   decidePendingMessage,
@@ -181,6 +182,25 @@ export function createMessagingRouter(middleware: MessagingMiddleware) {
           permissionSet(request),
           paramValue(request.params.conversationId),
           input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/conversations/:conversationId/participants",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:send");
+      const input = conversationSchema
+        .pick({ participantIds: true })
+        .parse(request.body);
+      response.status(201).json(
+        await addConversationParticipants(
+          request.authenticatedUser!.id,
+          permissionSet(request),
+          paramValue(request.params.conversationId),
+          input.participantIds,
         ),
       );
     }),

@@ -61,7 +61,7 @@ export function getAccountRequestActor(roles: RequestActorRole[]) {
   );
   const approverRole = roles.find(
     ({ name, permissions }) =>
-      name === "President's Office Chairman" &&
+      name === "University President" &&
       permissions.includes("users:approve"),
   );
   if ((!creatorRole || allowedTargetRoles.size === 0) && !approverRole) {
@@ -136,17 +136,17 @@ async function requireAccountCreator(userId: string, targetRoleId?: string) {
   return allowedTargetRoles;
 }
 
-async function requireChairmanAuthorizer(userId: string) {
+async function requireUniversityPresidentAuthorizer(userId: string) {
   const roles = await loadActorRoles(userId);
-  const isChairman =
+  const isUniversityPresident =
     roles?.some(
       ({ name, permissions }) =>
-        name === "President's Office Chairman" &&
+        name === "University President" &&
         permissions.includes("users:approve"),
     ) ?? false;
-  if (!isChairman) {
+  if (!isUniversityPresident) {
     throw new AccountRequestServiceError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -375,9 +375,9 @@ export async function decideRequest(
   _canApprove: boolean,
   input: z.infer<typeof accountRequestDecisionSchema>,
 ) {
-  // President's Office Chairman is the SOLE authorizer. Verify actor identity +
+  // University President is the SOLE authorizer. Verify actor identity +
   // role on the backend; never trust a passed canApprove flag or rely on UI.
-  await requireChairmanAuthorizer(actorId);
+  await requireUniversityPresidentAuthorizer(actorId);
   return decideAccountRequest(requestId, actorId, input.decision, input.reason);
 }
 

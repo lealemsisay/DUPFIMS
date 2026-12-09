@@ -466,7 +466,7 @@ test("case registration is allowed to every approved PF executive and denied els
     if (role === "Peace Forum President" || role === "Peace Forum Vice President") {
       assert.equal(campusB.status, 201, `${role} is global and may register campus B`);
     } else {
-      assert.equal(campusB.status, 404, `${role} must not resolve campus B students`);
+      assert.equal(campusB.status, 403, `${role} must not register campus B cases`);
     }
   }
   for (const role of denied) {
@@ -498,7 +498,7 @@ test("case registration is allowed to every approved PF executive and denied els
   );
 });
 
-test("case records are campus scoped and inaccessible outside scope", async () => {
+test("case records are visible to every authorized PF role and inaccessible elsewhere", async () => {
   for (const role of roleNames) {
     const cookie = cookies.get(keyForRole(role))!;
     const list = await api(cookie, "/api/cases?pageSize=100");
@@ -509,15 +509,9 @@ test("case records are campus scoped and inaccessible outside scope", async () =
     assert.equal(list.status, 200, `${role} case list`);
     const seen = (list.body.cases as Array<{ id: string; student: { studentId: string } }>).map(({ id }) => id);
     assert.ok(seen.includes(caseAId), `${role} sees campus A case`);
-    const global = [
-      "Peace Forum President", "Peace Forum Vice President",
-    ].includes(role);
-    if (!global) {
-      assert.ok(!seen.includes(caseBId), `${role} must not see campus B case`);
-      assert.equal((await api(cookie, `/api/cases/${caseBId}`)).status, 404, `${role} cross-campus case`);
-    } else {
-      assert.ok(seen.includes(caseBId), `${role} sees campus B case`);
-    }
+    // PF-wide read visibility: authorized PF roles see cases from every campus.
+    assert.ok(seen.includes(caseBId), `${role} sees campus B case`);
+    assert.equal((await api(cookie, `/api/cases/${caseBId}`)).status, 200, `${role} cross-campus case`);
     assert.equal((await api(cookie, `/api/cases/${caseAId}`)).status, 200, `${role} detail`);
   }
 });
@@ -978,7 +972,8 @@ test("government and account-management actions remain backend enforced (no page
       method: "PATCH",
       body: { roleId: await prisma.role.findFirstOrThrow({ where: { name: "Peace Values Education" }, select: { id: true } }).then(({ id }) => id), reason: "forged" },
     });
-    const authorizer = role === "University President" || role === "President's Office Chairman";
+    const authorizer =
+      role === "University President" || role === "President's Office Chairman"; // role-change authorizer
     assert.equal(roleChange.status, authorizer ? 400 : 403, `${role} role change guard`);
   }
 });

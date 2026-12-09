@@ -1,10 +1,13 @@
-"use client";
+﻿"use client";
 
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { PasswordInput } from "./password-input";
+import { ProfilePhotoImage } from "./profile-photo-image";
+import { ReadableErrorAlert } from "./readable-error-alert";
 import { RowActionMenu } from "./row-action-menu";
+import { apiError } from "@/lib/readable-errors";
 
 type UserOption = { id: string; name: string };
 type CampusOption = { id: string; name: string; code: string };
@@ -53,6 +56,7 @@ type DirectoryUser = {
   fullName: string;
   status: string;
   createdAt: string;
+  hasPhoto?: boolean;
   roles: Array<{ role: UserOption }>;
   campuses: Array<{ campus: CampusOption }>;
 };
@@ -90,6 +94,32 @@ const universityWideRoleNames = new Set([
   "President's Office Chairman",
 ]);
 
+/** Fetch every matching directory record in safe incremental chunks (no drop). */
+async function fetchAllDirectoryUsers(): Promise<{ ok: boolean; users: DirectoryUser[] }> {
+  const accumulated: DirectoryUser[] = [];
+  let pageNum = 1;
+  let totalPages = 1;
+  try {
+    while (pageNum <= totalPages) {
+      const response = await fetch(
+        `/api/user-directory?page=${pageNum}&pageSize=100`,
+        { cache: "no-store" },
+      );
+      if (!response.ok) return { ok: accumulated.length > 0, users: accumulated };
+      const data = (await response.json().catch(() => ({}))) as {
+        users?: DirectoryUser[];
+        pagination?: { totalPages?: number };
+      };
+      accumulated.push(...(data.users ?? []));
+      totalPages = data.pagination?.totalPages ?? 1;
+      pageNum += 1;
+    }
+    return { ok: true, users: accumulated };
+  } catch {
+    return { ok: accumulated.length > 0, users: accumulated };
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
@@ -103,9 +133,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     | ({ error?: string } & T)
     | null;
   if (!response.ok) {
-    throw new Error(result?.error ?? `Request failed (${response.status}).`);
+    throw apiError(response.status, result, result?.error ?? `Request failed (${response.status}).`);
   }
-  if (!result) throw new Error("The server returned an invalid response.");
+  if (!result) throw apiError(response.status, null, "The server returned an invalid response.", "Server Error");
   return result;
 }
 
@@ -116,7 +146,7 @@ function requestStatus(status: RequestRecord["status"]) {
 function accountStatusSummary(request: RequestRecord) {
   const accountStatus = request.approvedUser?.status;
   if (request.status === "PENDING_APPROVAL") {
-    return "Pending President's Office Chairman authorization — cannot sign in until approved.";
+    return "Pending University President authorization - cannot sign in until approved.";
   }
   if (request.status === "RETURNED_FOR_CORRECTION") {
     return `${request.decisionReason ?? "Returned for correction."} (Account remains pending authorization.)`;
@@ -174,17 +204,14 @@ export function AccountRequestWorkspace() {
     setLoading(true);
     setError("");
     try {
-      const [requestResult, requestOptions, directoryResponse] = await Promise.all([
+      const [requestResult, requestOptions, directoryData] = await Promise.all([
         requestJson<{ requests: RequestRecord[] }>("/api/account-requests"),
         requestJson<AccountRequestOptions>("/api/account-requests/options"),
-        fetch("/api/user-directory?page=1&pageSize=100", { cache: "no-store" }),
+        fetchAllDirectoryUsers(),
       ]);
       setRequests(requestResult.requests);
       setOptions(requestOptions);
-      if (directoryResponse.ok) {
-        const directoryData = (await directoryResponse.json()) as {
-          users: DirectoryUser[];
-        };
+      if (directoryData.ok) {
         setUsers(directoryData.users);
         setDirectoryVisible(true);
       } else {
@@ -274,8 +301,8 @@ export function AccountRequestWorkspace() {
       setFormOpen(false);
       setNotice(
         editingRequest
-          ? "The corrected account request was resubmitted for President's Office Chairman authorization."
-          : "Account request submitted. The account remains pending until authorized by the President's Office Chairman.",
+          ? "The corrected account request was resubmitted for University President authorization."
+          : "Account request submitted. The account remains pending until authorized by the University President.",
       );
       await load();
     } catch (cause) {
@@ -291,7 +318,7 @@ export function AccountRequestWorkspace() {
         <div>
           <h1 id="account-requests-title">Account Requests</h1>
           <p>
-            Submit pending account requests for President&apos;s Office Chairman
+            Submit pending account requests for University President
             authorization and track decisions.
           </p>
         </div>
@@ -301,7 +328,7 @@ export function AccountRequestWorkspace() {
         </button>
       </div>
 
-      {error && !formOpen ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+      {error && !formOpen ? <ReadableErrorAlert message={error} fallback="Unable to load account information." /> : null}
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
       <section className="user-list-card" aria-label="Submitted account requests">
@@ -337,7 +364,7 @@ export function AccountRequestWorkspace() {
                       ) : null}
                     </td>
                     <td>
-                      {request.campus?.name ?? "All Campuses / —"}
+                      {request.campus?.name ?? "All Campuses"}
                       {request.organizationalUnit ? (
                         <span className="user-table-secondary">{request.organizationalUnit.name}</span>
                       ) : null}
@@ -403,7 +430,13 @@ export function AccountRequestWorkspace() {
                 <tbody>
                   {users.map((user) => (
                     <tr key={user.id}>
-                      <td><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></td>
+                        <td>
+                          <span className="user-name-cell">
+                            <span className="messaging-avatar" aria-hidden="true">
+                              <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
+                            </span>
+                            <span><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></span>
+                          </span></td>
                       <td>{user.email ?? "—"}</td>
                       <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
                       <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
@@ -477,7 +510,7 @@ export function AccountRequestWorkspace() {
             </header>
             <form className="user-form" onSubmit={submit}>
               <p className="user-dialog-copy">
-                Pending accounts cannot sign in or receive roles until authorized by the President&apos;s Office Chairman.
+                Pending accounts cannot sign in or receive roles until authorized by the University President.
               </p>
               <div className="user-form-grid">
                 <label>Full name<input required minLength={2} maxLength={160} value={form.fullName} onChange={(event) => setField("fullName", event.target.value)} autoComplete="name" /></label>
@@ -498,7 +531,7 @@ export function AccountRequestWorkspace() {
                 {requiresPosition ? (
                   <label>
                     University Vice President position
-                    <span className="user-required-note">Required · assigned upon Chairman authorization</span>
+                    <span className="user-required-note">Required - assigned upon University President authorization</span>
                     <select required value={form.positionId} onChange={(event) => setField("positionId", event.target.value)}>
                       <option value="">Select a position</option>
                       {options?.positions?.map((position) => (
@@ -518,7 +551,7 @@ export function AccountRequestWorkspace() {
                     <>
                       {requiresUnit ? <span className="user-required-note">Required for this role</span> : null}
                       <select required={requiresUnit} value={form.campusId} onChange={(event) => setField("campusId", event.target.value)}>
-                        <option value="">No campus assignment</option>
+                        <option value="">All Campuses</option>
                         {options?.campuses.map((campus) => <option value={campus.id} key={campus.id}>{campus.name} ({campus.code})</option>)}
                       </select>
                     </>
@@ -535,7 +568,7 @@ export function AccountRequestWorkspace() {
                   setField("confirmPassword", generated);
                 }}>Generate password</button><span>Generated only in this browser.</span></div>
               </div>
-              {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+              {error ? <ReadableErrorAlert message={error} /> : null}
               <div className="user-dialog-actions">
                 <button type="button" className="user-secondary-button" onClick={() => setFormOpen(false)}>Cancel</button>
                 <button type="submit" className="user-primary-button" disabled={saving}>{saving ? "Submitting…" : editingRequest ? "Resubmit request" : <><Plus size={15} /> Submit request</>}</button>

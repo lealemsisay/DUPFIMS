@@ -4,8 +4,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  ChevronLeft,
-  ChevronRight,
   FileX2,
   Paperclip,
   Plus,
@@ -17,6 +15,7 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
 import { RowActionMenu } from "./row-action-menu";
 
 // ─────────────────────────── Types ───────────────────────────
@@ -32,14 +31,16 @@ type CaseStatus =
   | "ARCHIVED";
 
 type CaseStudent = {
-  id: string;
+  id: string | null;
   studentId: string;
   fullName: string;
   phoneNumber: string | null;
   department: string | null;
+  sex: "MALE" | "FEMALE" | "OTHER" | null;
   block: string | null;
   dormitory: string | null;
   room: string | null;
+  linked: boolean;
 };
 
 type CaseSummary = {
@@ -54,6 +55,7 @@ type CaseSummary = {
   reportedBy: string;
   reportedByPhone: string | null;
   student: CaseStudent;
+  studentLinked: boolean;
   campus: { id: string; name: string; code: string } | null;
   createdBy: { id: string; fullName: string } | null;
   updatedBy: { id: string; fullName: string } | null;
@@ -69,17 +71,6 @@ type CaseListResponse = {
   pageCount: number;
 };
 
-type StudentLookupResult = {
-  id: string;
-  studentId: string;
-  fullName: string;
-  phoneNumber: string | null;
-  block: string | null;
-  dormitory: string | null;
-  room: string | null;
-  campus: { id: string; name: string; code: string } | null;
-};
-
 type CampusOption = { id: string; name: string; code: string };
 
 type ResolverOption = {
@@ -92,6 +83,20 @@ type ResolverOption = {
 };
 
 type CaseOptions = { campuses: CampusOption[]; resolvers: ResolverOption[] };
+
+type StudentMatch = {
+  exists: boolean;
+  student: {
+    id: string;
+    studentId: string;
+    fullName: string;
+    phoneNumber: string | null;
+    sex: "MALE" | "FEMALE" | "OTHER";
+    block: string | null;
+    dormitory: string | null;
+    campus: { id: string; name: string; code: string };
+  } | null;
+};
 
 type SortKey = "incidentDate" | "caseNumber" | "fullName" | "studentId" | "status" | "createdAt";
 type SortDir = "asc" | "desc";
@@ -139,6 +144,14 @@ const allStatuses: Array<{ value: string; label: string }> = [
 ];
 
 // ─────────────────────────── Helpers ───────────────────────────
+
+/** Chunk size for safe incremental loading; every matching record is appended. */
+const CHUNK_SIZE = 10;
+
+function mergeCases(existing: CaseSummary[], incoming: CaseSummary[]) {
+  const seen = new Set(existing.map((c) => c.id));
+  return [...existing, ...incoming.filter((c) => !seen.has(c.id))];
+}
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { credentials: "include", ...init });
@@ -192,16 +205,14 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   const initialCampus = searchParams.get("campusId") ?? "";
   const initialSearch = searchParams.get("search") ?? "";
 
-  // List state
-  const [data, setData] = useState<CaseListResponse>({
-    cases: [],
-    total: 0,
-    page: 1,
-    pageSize: 10,
-    pageCount: 1,
-  });
+  // List state (continuous scroll: accumulated matching records, no paging)
+  const [cases, setCases] = useState<CaseSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadedPage, setLoadedPage] = useState(1);
   const [campuses, setCampuses] = useState<CampusOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
 
@@ -216,13 +227,12 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   const [incidentTo, setIncidentTo] = useState("");
   const [sort, setSort] = useState<SortKey>("incidentDate");
   const [dir, setDir] = useState<SortDir>("desc");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
 
   // Form state
   const [formOpen, setFormOpen] = useState(false);
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const requestSeq = useRef(0);
 
   // ── Load campuses once ──
   useEffect(() => {
@@ -236,41 +246,55 @@ export function CasesList({ canManage }: { canManage: boolean }) {
     clearTimeout(searchTimer.current);
     searchTimer.current = setTimeout(() => {
       setSearch(searchInput);
-      setPage(1);
     }, 400);
     return () => clearTimeout(searchTimer.current);
   }, [searchInput]);
 
-  // ── Load cases ──
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(undefined);
+  // ── Load cases (incremental chunks; filters/sort changes reset to chunk 1) ──
+  const filterQuery = useCallback(() => {
+    const qs = new URLSearchParams();
+    qs.set("sort", sort);
+    qs.set("direction", dir);
+    if (search) qs.set("search", search);
+    if (campusId) qs.set("campusId", campusId);
+    if (status) qs.set("status", status);
+    if (department) qs.set("department", department);
+    if (caseType) qs.set("caseType", caseType);
+    if (incidentFrom) qs.set("incidentFrom", incidentFrom);
+    if (incidentTo) qs.set("incidentTo", incidentTo);
+    return qs.toString();
+  }, [sort, dir, search, campusId, status, department, caseType, incidentFrom, incidentTo]);
+
+  const fetchChunk = useCallback(async (pageNum: number, reset: boolean) => {
+    const seq = ++requestSeq.current;
+    if (reset) { setLoading(true); setLoadingMore(false); setError(undefined); }
+    else { setLoadingMore(true); }
+    const qs = new URLSearchParams(filterQuery());
+    qs.set("page", String(pageNum));
+    qs.set("pageSize", String(CHUNK_SIZE));
     try {
-      const qs = new URLSearchParams();
-      qs.set("page", String(page));
-      qs.set("pageSize", String(pageSize));
-      qs.set("sort", sort);
-      qs.set("direction", dir);
-      if (search) qs.set("search", search);
-      if (campusId) qs.set("campusId", campusId);
-      if (status) qs.set("status", status);
-      if (department) qs.set("department", department);
-      if (caseType) qs.set("caseType", caseType);
-      if (incidentFrom) qs.set("incidentFrom", incidentFrom);
-      if (incidentTo) qs.set("incidentTo", incidentTo);
       const result = await apiJson<CaseListResponse>(`/api/cases?${qs.toString()}`);
-      setData(result);
+      if (seq !== requestSeq.current) return;
+      setCases((prev) => reset ? result.cases : mergeCases(prev, result.cases));
+      setTotal(result.total);
+      setLoadedPage(result.page);
+      setHasMore(result.page < result.pageCount);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load cases.");
+      if (seq === requestSeq.current) setError(e instanceof Error ? e.message : "Failed to load cases.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) { if (reset) setLoading(false); else setLoadingMore(false); }
     }
-  }, [page, pageSize, sort, dir, search, campusId, status, department, caseType, incidentFrom, incidentTo]);
+  }, [filterQuery]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount
-    void load();
-  }, [load]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on filters change
+    void fetchChunk(1, true);
+  }, [fetchChunk]);
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    void fetchChunk(loadedPage + 1, false);
+  }, [fetchChunk, hasMore, loadedPage, loading, loadingMore]);
 
   // ── Sorting ──
   function handleSort(col: SortKey) {
@@ -280,7 +304,6 @@ export function CasesList({ canManage }: { canManage: boolean }) {
       setSort(col);
       setDir("desc");
     }
-    setPage(1);
   }
 
   // ── Clear filters ──
@@ -293,7 +316,6 @@ export function CasesList({ canManage }: { canManage: boolean }) {
     setCaseType("");
     setIncidentFrom("");
     setIncidentTo("");
-    setPage(1);
   }
 
   const hasFilters = !!(search || campusId || status || department || caseType || incidentFrom || incidentTo);
@@ -349,7 +371,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           {campuses.length > 0 && (
             <select
               value={campusId}
-              onChange={(e) => { setCampusId(e.target.value); setPage(1); }}
+              onChange={(e) => { setCampusId(e.target.value); }}
               style={{
                 border: "1px solid var(--line)",
                 borderRadius: 4,
@@ -370,7 +392,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           {/* Status filter */}
           <select
             value={status}
-            onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+            onChange={(e) => { setStatus(e.target.value); }}
             style={{
               border: "1px solid var(--line)",
               borderRadius: 4,
@@ -390,7 +412,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           <input
             type="text"
             value={department}
-            onChange={(e) => { setDepartment(e.target.value); setPage(1); }}
+            onChange={(e) => { setDepartment(e.target.value); }}
             placeholder="Department…"
             title="Filter by student department"
             style={{
@@ -407,7 +429,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           <input
             type="text"
             value={caseType}
-            onChange={(e) => { setCaseType(e.target.value); setPage(1); }}
+            onChange={(e) => { setCaseType(e.target.value); }}
             placeholder="Case type…"
             style={{
               border: "1px solid var(--line)",
@@ -423,7 +445,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           <input
             type="date"
             value={incidentFrom}
-            onChange={(e) => { setIncidentFrom(e.target.value); setPage(1); }}
+            onChange={(e) => { setIncidentFrom(e.target.value); }}
             title="Incident from"
             style={{
               border: "1px solid var(--line)",
@@ -437,7 +459,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           <input
             type="date"
             value={incidentTo}
-            onChange={(e) => { setIncidentTo(e.target.value); setPage(1); }}
+            onChange={(e) => { setIncidentTo(e.target.value); }}
             title="Incident to"
             style={{
               border: "1px solid var(--line)",
@@ -474,7 +496,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           {/* Refresh */}
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void fetchChunk(1, true)}
             title="Refresh"
             style={{
               display: "inline-flex",
@@ -516,7 +538,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
       {error && (
         <div className="user-alert is-error" style={{ marginBottom: 14 }}>
           {error}
-          <button type="button" onClick={() => void load()} style={{ marginLeft: 10, textDecoration: "underline", background: "none", border: "none", cursor: "pointer", color: "inherit", fontSize: 12 }}>
+          <button type="button" onClick={() => void fetchChunk(1, true)} style={{ marginLeft: 10, textDecoration: "underline", background: "none", border: "none", cursor: "pointer", color: "inherit", fontSize: 12 }}>
             Retry
           </button>
         </div>
@@ -528,7 +550,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
           onSuccess={(msg) => {
             setFormOpen(false);
             setNotice(msg);
-            void load();
+            void fetchChunk(1, true);
           }}
           onCancel={() => setFormOpen(false)}
         />
@@ -593,7 +615,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
                   ))}
                 </tr>
               ))
-            ) : data.cases.length === 0 ? (
+            ) : cases.length === 0 ? (
               <tr>
                 <td colSpan={11} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
@@ -610,7 +632,7 @@ export function CasesList({ canManage }: { canManage: boolean }) {
                 </td>
               </tr>
             ) : (
-              data.cases.map((c) => (
+              cases.map((c) => (
                 <tr
                   key={c.id}
                   style={{ borderBottom: "1px solid var(--line)" }}
@@ -669,85 +691,13 @@ export function CasesList({ canManage }: { canManage: boolean }) {
         </table>
       </div>
 
-      {/* ── Pagination ── */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginTop: 14,
-          gap: 12,
-          flexWrap: "wrap",
-          fontFamily: "Arial, Helvetica, sans-serif",
-          fontSize: 12,
-          color: "var(--muted)",
-        }}
-      >
-        <span>
-          {data.total === 0
-            ? "No cases"
-            : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, data.total)} of ${data.total} case${data.total !== 1 ? "s" : ""}`}
-        </span>
-
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          <select
-            value={pageSize}
-            onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
-            style={{
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              fontSize: 12,
-              fontFamily: "Arial, Helvetica, sans-serif",
-              background: "#fff",
-            }}
-          >
-            {[10, 25, 50].map((n) => (
-              <option key={n} value={n}>{n} per page</option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1 || loading}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              background: "#fff",
-              cursor: page <= 1 ? "not-allowed" : "pointer",
-              opacity: page <= 1 ? 0.4 : 1,
-            }}
-          >
-            <ChevronLeft size={15} />
-          </button>
-
-          <span style={{ minWidth: 60, textAlign: "center" }}>
-            Page {page} of {data.pageCount}
-          </span>
-
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.min(data.pageCount, p + 1))}
-            disabled={page >= data.pageCount || loading}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              border: "1px solid var(--line)",
-              borderRadius: 4,
-              padding: "5px 8px",
-              background: "#fff",
-              cursor: page >= data.pageCount ? "not-allowed" : "pointer",
-              opacity: page >= data.pageCount ? 0.4 : 1,
-            }}
-          >
-            <ChevronRight size={15} />
-          </button>
-        </div>
-      </div>
+      <InfiniteScrollSentinel
+        hasMore={hasMore}
+        loading={loadingMore}
+        onLoadMore={loadMore}
+        loadedCount={cases.length}
+        totalCount={total}
+      />
     </div>
   );
 }
@@ -761,13 +711,17 @@ function RegisterCaseForm({
   onSuccess: (msg: string) => void;
   onCancel: () => void;
 }) {
-  // Student lookup
-  const [studentQuery, setStudentQuery] = useState("");
-  const [lookupResults, setLookupResults] = useState<StudentLookupResult[]>([]);
-  const [lookupLoading, setLookupLoading] = useState(false);
-  const [selectedStudent, setSelectedStudent] = useState<StudentLookupResult | null>(null);
-  const lookupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [showDropdown, setShowDropdown] = useState(false);
+  // Student identity. The Student ID is matched against existing records; when
+  // no record exists the entered details are stored with the case.
+  const [studentForm, setStudentForm] = useState({
+    fullName: "",
+    studentId: "",
+    phoneNumber: "",
+    sex: "",
+    block: "",
+    dormitory: "",
+  });
+  const [existingStudent, setExistingStudent] = useState<StudentMatch["student"]>(null);
 
   // Form fields
   const [caseType, setCaseType] = useState("General");
@@ -817,44 +771,10 @@ function RegisterCaseForm({
     );
   }
 
-  // ── Student lookup debounce ──
-  useEffect(() => {
-    clearTimeout(lookupTimer.current);
-    if (studentQuery.length < 2 || selectedStudent) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset results when the query is too short
-      setLookupResults([]);
-      setShowDropdown(false);
-      return;
-    }
-    lookupTimer.current = setTimeout(async () => {
-      setLookupLoading(true);
-      try {
-        const d = await apiJson<{ students: StudentLookupResult[] }>(
-          `/api/cases/student-lookup?query=${encodeURIComponent(studentQuery)}`
-        );
-        setLookupResults(d.students);
-        setShowDropdown(d.students.length > 0);
-      } catch {
-        setLookupResults([]);
-        setShowDropdown(false);
-      } finally {
-        setLookupLoading(false);
-      }
-    }, 350);
-    return () => clearTimeout(lookupTimer.current);
-  }, [studentQuery, selectedStudent]);
-
-  function selectStudent(s: StudentLookupResult) {
-    setSelectedStudent(s);
-    setStudentQuery(s.fullName);
-    setShowDropdown(false);
-    setLookupResults([]);
-  }
-
-  function clearStudent() {
-    setSelectedStudent(null);
-    setStudentQuery("");
-    setShowDropdown(false);
+  // ── Student identity fields (records are never created here) ──
+  function updateStudentField(key: keyof typeof studentForm, value: string) {
+    setStudentForm((current) => ({ ...current, [key]: value }));
+    if (key === "studentId" || key === "fullName") setExistingStudent(null);
   }
 
   async function handleFileAdd(files: FileList | null) {
@@ -873,13 +793,32 @@ function RegisterCaseForm({
     setEvidenceFiles((prev) => [...prev, ...added].slice(0, 5));
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function registerCase(confirmedExisting = false) {
     setFormError(undefined);
 
-    if (!selectedStudent) {
-      setFormError("Select a student before registering the case.");
+    const studentId = studentForm.studentId.trim();
+    const fullName = studentForm.fullName.trim();
+    const studentSex = studentForm.sex as "MALE" | "FEMALE" | "";
+    if (!fullName) {
+      setFormError("Enter the student's full name.");
       return;
+    }
+    if (!studentId) {
+      setFormError("Enter the student's Student ID.");
+      return;
+    }
+    if (!studentSex) {
+      setFormError("Select the student's sex.");
+      return;
+    }
+    if (incidentDate) {
+      const selected = new Date(`${incidentDate}T00:00:00`);
+      const today = new Date();
+      today.setHours(23, 59, 59, 999);
+      if (selected.getTime() > today.getTime()) {
+        setFormError("Incident date cannot be in the future.");
+        return;
+      }
     }
 
     const resolverIds = [...new Set(resolverSlots.filter(Boolean))];
@@ -890,11 +829,27 @@ function RegisterCaseForm({
 
     setSubmitting(true);
     try {
+      if (!confirmedExisting) {
+        const match = await apiJson<StudentMatch>(
+          `/api/cases/student-match?studentId=${encodeURIComponent(studentId)}`,
+        );
+        if (match.exists && match.student) {
+          // Ask before adding another case to an existing student record.
+          setExistingStudent(match.student);
+          return;
+        }
+      }
+
       await apiJson("/api/cases", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          studentId: selectedStudent.studentId,
+          studentId,
+          studentName: fullName,
+          studentPhone: studentForm.phoneNumber.trim() || undefined,
+          studentSex,
+          studentBlock: studentForm.block.trim() || undefined,
+          studentDormitory: studentForm.dormitory.trim() || undefined,
           campusId,
           caseType: caseType.trim() || "General",
           description: description.trim(),
@@ -909,13 +864,24 @@ function RegisterCaseForm({
           })),
         }),
       });
-      onSuccess(`Case registered successfully for ${selectedStudent.fullName}.`);
+      onSuccess(`Case registered successfully for student ID ${studentId}.`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Failed to register case.");
     } finally {
       setSubmitting(false);
     }
   }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    void registerCase(false);
+  }
+
+  const todayInputValue = (() => {
+    const today = new Date();
+    today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+    return today.toISOString().slice(0, 10);
+  })();
 
   const fieldStyle: React.CSSProperties = {
     width: "100%",
@@ -960,77 +926,91 @@ function RegisterCaseForm({
         <div className="user-alert is-error" style={{ marginBottom: 14 }}>{formError}</div>
       )}
 
-      {/* ── Student lookup ── */}
-      <div style={{ marginBottom: 16 }}>
-        <label style={labelStyle}>Student <span style={{ color: "#c0392b" }}>*</span></label>
-        <div style={{ position: "relative" }}>
-          {selectedStudent ? (
-            <div
-              style={{
-                border: "1px solid var(--du-green-light)",
-                borderRadius: 4,
-                padding: "10px 12px",
-                background: "#f0faf4",
-                fontSize: 13,
-                fontFamily: "Arial, Helvetica, sans-serif",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "flex-start",
-              }}
+      {/* ── Student identity: verified against existing records, never created here ── */}
+      <fieldset style={{ border: "1px solid var(--line)", borderRadius: 5, padding: 14, marginBottom: 16 }}>
+        <legend style={{ ...labelStyle, padding: "0 6px", marginBottom: 0 }}>Student information</legend>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-full-name">Student full name</label>
+            <input
+              id="case-student-full-name"
+              type="text"
+              value={studentForm.fullName}
+              onChange={(e) => updateStudentField("fullName", e.target.value)}
+              placeholder="Student full name"
+              style={fieldStyle}
+              autoComplete="off"
+              required
+            />
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-id">Student ID <span style={{ color: "#c0392b" }}>*</span></label>
+            <input
+              id="case-student-id"
+              type="text"
+              value={studentForm.studentId}
+              onChange={(e) => updateStudentField("studentId", e.target.value)}
+              placeholder="Enter the Student ID"
+              style={fieldStyle}
+              autoComplete="off"
+              required
+            />
+            <span className="user-field-hint">
+              If the ID already exists you will be asked before another case is added. Otherwise these details are stored with the case; no student record is created here.
+            </span>
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-sex">Sex <span style={{ color: "#c0392b" }}>*</span></label>
+            <select
+              id="case-student-sex"
+              value={studentForm.sex}
+              onChange={(e) => updateStudentField("sex", e.target.value)}
+              required
+              style={fieldStyle}
             >
-              <div>
-                <div style={{ fontWeight: 600, color: "#263d35" }}>{selectedStudent.fullName}</div>
-                <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 2 }}>
-                  ID: {selectedStudent.studentId}
-                  {selectedStudent.phoneNumber && ` · Phone: ${selectedStudent.phoneNumber}`}
-                  {selectedStudent.block && ` · Block: ${selectedStudent.block}`}
-                  {(selectedStudent.dormitory ?? selectedStudent.room) && ` · ${[selectedStudent.dormitory, selectedStudent.room].filter(Boolean).join("/")} `}
-                  {selectedStudent.campus && ` · ${selectedStudent.campus.name}`}
-                </div>
-              </div>
-              <button type="button" onClick={clearStudent} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)", marginLeft: 8 }}>
-                <X size={14} />
-              </button>
-            </div>
-          ) : (
-            <>
-              <input
-                type="text"
-                value={studentQuery}
-                onChange={(e) => setStudentQuery(e.target.value)}
-                onFocus={() => lookupResults.length > 0 && setShowDropdown(true)}
-                onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
-                placeholder="Type student name, ID, or phone number…"
-                style={fieldStyle}
-                autoComplete="off"
-              />
-              {lookupLoading && (
-                <div style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", color: "var(--muted)", fontSize: 11 }}>
-                  Searching…
-                </div>
-              )}
-              {showDropdown && (
-                <div className="case-student-lookup-dropdown">
-                  {lookupResults.map((s) => (
-                    <div
-                      key={s.id}
-                      className="case-student-lookup-item"
-                      onMouseDown={() => selectStudent(s)}
-                    >
-                      <div style={{ fontWeight: 600, color: "#263d35" }}>{s.fullName}</div>
-                      <div style={{ color: "var(--muted)", fontSize: 11, marginTop: 2 }}>
-                        {s.studentId}
-                        {s.phoneNumber && ` · ${s.phoneNumber}`}
-                        {s.campus && ` · ${s.campus.name}`}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
+              <option value="">Select sex</option>
+              <option value="MALE">Male</option>
+              <option value="FEMALE">Female</option>
+            </select>
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-phone">Phone number</label>
+            <input
+              id="case-student-phone"
+              type="text"
+              value={studentForm.phoneNumber}
+              onChange={(e) => updateStudentField("phoneNumber", e.target.value)}
+              placeholder="Phone number"
+              style={fieldStyle}
+              autoComplete="off"
+            />
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-block">Block number</label>
+            <input
+              id="case-student-block"
+              type="text"
+              value={studentForm.block}
+              onChange={(e) => updateStudentField("block", e.target.value)}
+              placeholder="Block number"
+              style={fieldStyle}
+              autoComplete="off"
+            />
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="case-student-dorm">Dorm number</label>
+            <input
+              id="case-student-dorm"
+              type="text"
+              value={studentForm.dormitory}
+              onChange={(e) => updateStudentField("dormitory", e.target.value)}
+              placeholder="Dorm / room number"
+              style={fieldStyle}
+              autoComplete="off"
+            />
+          </div>
         </div>
-      </div>
+      </fieldset>
 
       {/* ── Form fields row 1 ── */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
@@ -1059,7 +1039,7 @@ function RegisterCaseForm({
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
         <div>
           <label style={labelStyle}>Incident Date <span style={{ color: "#c0392b" }}>*</span></label>
-          <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required style={fieldStyle} />
+          <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required max={todayInputValue} style={fieldStyle} />
         </div>
         <div>
           <label style={labelStyle}>Location <span style={{ color: "#c0392b" }}>*</span></label>
@@ -1182,14 +1162,65 @@ function RegisterCaseForm({
         </div>
       </div>
 
+      {existingStudent ? (
+        <div
+          className="user-alert"
+          style={{ marginBottom: 16, borderColor: "var(--du-green)", background: "#f3f8f5" }}
+          role="status"
+        >
+          <strong>This student already exists in the system.</strong> You can add another
+          disciplinary case to this student&apos;s record.
+          <dl
+            style={{
+              display: "grid",
+              gridTemplateColumns: "auto 1fr",
+              gap: "6px 14px",
+              margin: "10px 0 0",
+              fontSize: 13,
+            }}
+          >
+            <dt>Full name</dt>
+            <dd style={{ margin: 0 }}>{existingStudent.fullName}</dd>
+            <dt>Student ID</dt>
+            <dd style={{ margin: 0 }}>{existingStudent.studentId}</dd>
+            <dt>Sex</dt>
+            <dd style={{ margin: 0 }}>{existingStudent.sex}</dd>
+            <dt>Phone</dt>
+            <dd style={{ margin: 0 }}>{existingStudent.phoneNumber ?? "Not provided"}</dd>
+            <dt>Campus</dt>
+            <dd style={{ margin: 0 }}>{existingStudent.campus.name || "Not provided"}</dd>
+            <dt>Block / Dorm</dt>
+            <dd style={{ margin: 0 }}>
+              {[existingStudent.block, existingStudent.dormitory].filter(Boolean).join(" / ") || "Not provided"}
+            </dd>
+          </dl>
+        </div>
+      ) : null}
+
       {/* ── Submit ── */}
       <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-        <button type="button" className="user-secondary-button" onClick={onCancel} disabled={submitting}>
-          Cancel
+        <button
+          type="button"
+          className="user-secondary-button"
+          onClick={() => (existingStudent ? setExistingStudent(null) : onCancel())}
+          disabled={submitting}
+        >
+          {existingStudent ? "Back to details" : "Cancel"}
         </button>
-        <button type="submit" className="user-primary-button" disabled={submitting}>
-          {submitting ? "Registering…" : "Register Case"}
-        </button>
+        {existingStudent ? (
+          <button
+            type="button"
+            className="user-primary-button"
+            onClick={() => void registerCase(true)}
+            disabled={submitting}
+          >
+            {submitting ? "Adding case…" : "Add Case"}
+          </button>
+        ) : (
+          <button type="submit" className="user-primary-button" disabled={submitting}>
+            {submitting ? "Registering…" : "Register Case"}
+          </button>
+        )}
       </div>
     </form>
   );

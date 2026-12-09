@@ -132,10 +132,6 @@ export default async function DashboardModulePage({
     if (session.user.permissions.includes("users:read")) {
       return <UserDirectoryReadonly />;
     }
-    const isChairman =
-      session.user.roles.includes("President's Office Chairman") &&
-      session.user.permissions.includes("users:approve");
-    if (isChairman) return <AccountApprovalWorkspace />;
     if (session.user.permissions.includes("users:request")) {
       return <AccountRequestWorkspace />;
     }
@@ -143,10 +139,10 @@ export default async function DashboardModulePage({
   }
   if (module === "account-requests") return <AccountRequestWorkspace />;
   if (module === "account-approvals") {
-    const isChairman =
-      session.user.roles.includes("President's Office Chairman") &&
+    const isUniversityPresident =
+      session.user.roles.includes("University President") &&
       session.user.permissions.includes("users:approve");
-    if (!isChairman) notFound();
+    if (!isUniversityPresident) notFound();
     return <AccountApprovalWorkspace />;
   }
   if (module === "campuses") return <CampusManagement />;

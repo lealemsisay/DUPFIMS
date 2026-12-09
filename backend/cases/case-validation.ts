@@ -31,6 +31,18 @@ export const evidenceMimeTypes = [
 const requiredText = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional();
 
+/** Today is allowed; any future incident date is rejected in the backend. */
+function endOfToday() {
+  const date = new Date();
+  date.setHours(23, 59, 59, 999);
+  return date.getTime();
+}
+const incidentDateSchema = z.coerce
+  .date()
+  .refine((date) => date.getTime() <= endOfToday(), {
+    message: "Incident date cannot be in the future.",
+  });
+
 export const evidenceFileSchema = z.object({
   fileName: requiredText(255),
   mimeType: z.enum(evidenceMimeTypes),
@@ -43,10 +55,17 @@ export const evidenceFileSchema = z.object({
 
 export const createCaseSchema = z.object({
   studentId: requiredText(64),
+  // Details entered by the registrar. They are stored with the case when the
+  // Student ID does not match an existing student record.
+  studentName: optionalText(160).nullable().optional(),
+  studentPhone: optionalText(32).nullable().optional(),
+  studentSex: z.enum(["MALE", "FEMALE"]).nullable().optional(),
+  studentBlock: optionalText(32).nullable().optional(),
+  studentDormitory: optionalText(64).nullable().optional(),
   campusId: optionalText(64),
   caseType: requiredText(80).default("General"),
   description: requiredText(4000),
-  incidentDate: z.coerce.date(),
+  incidentDate: incidentDateSchema,
   location: requiredText(160),
   notes: optionalText(8000).nullable().optional(),
   reportedBy: optionalText(160).nullable().optional(),
@@ -59,7 +78,7 @@ export const updateCaseSchema = z
   .object({
     caseType: requiredText(80).optional(),
     description: requiredText(4000).optional(),
-    incidentDate: z.coerce.date().optional(),
+    incidentDate: incidentDateSchema.optional(),
     location: requiredText(160).optional(),
     notes: optionalText(8000).nullable().optional(),
     reportedBy: requiredText(160).optional(),
@@ -94,6 +113,19 @@ export const caseQuerySchema = z.object({
 
 export const studentLookupSchema = z.object({
   query: requiredText(120),
+});
+
+export const studentVerifySchema = z.object({
+  studentId: requiredText(64),
+});
+
+export const forwardCaseSchema = z.object({
+  recipientIds: z.array(requiredText(64)).min(1).max(20),
+  note: optionalText(1000),
+});
+
+export const deleteCaseSchema = z.object({
+  reason: z.string().trim().min(4).max(500),
 });
 
 export type CreateCaseInput = z.infer<typeof createCaseSchema>;

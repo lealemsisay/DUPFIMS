@@ -22,6 +22,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import type { ReactNode } from "react";
 import { canAccessDashboardRoute } from "@/lib/module-access";
+import { EXECUTIVE_MEMBER_ROLES } from "@/lib/executive-roles";
+import { ProfilePhotoImage } from "./profile-photo-image";
 
 const navigation = [
   { label: "Dashboard", href: "/dashboard", icon: Gauge },
@@ -30,6 +32,11 @@ const navigation = [
     label: "Disciplinary Cases",
     href: "/dashboard/cases",
     icon: ShieldAlert,
+  },
+  {
+    label: "Forwarded Cases",
+    href: "/dashboard/forwarded-cases",
+    icon: ClipboardList,
   },
   {
     label: "Information Flow",
@@ -52,6 +59,12 @@ const navigation = [
   { label: "University Settings", href: "/dashboard/settings", icon: Settings },
   { label: "Audit Logs", href: "/dashboard/audit-logs", icon: ShieldCheck },
   { label: "My Profile", href: "/dashboard/profile", icon: UserRound },
+  {
+    label: "PF Executive Members",
+    href: "/dashboard/executive-members",
+    icon: UsersRound,
+    roles: [...EXECUTIVE_MEMBER_ROLES],
+  },
 ];
 
 function routeFromHref(href: string) {
@@ -63,6 +76,10 @@ type DashboardShellProps = {
   userName: string;
   userEmail: string;
   permissions: string[];
+  roles?: string[];
+  userId?: string;
+  hasPhoto?: boolean;
+  photoUpdatedAt?: string | null;
 };
 
 export function DashboardShell({
@@ -70,6 +87,10 @@ export function DashboardShell({
   userName,
   userEmail,
   permissions,
+  roles = [],
+  userId = "",
+  hasPhoto = false,
+  photoUpdatedAt = null,
 }: DashboardShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -81,6 +102,7 @@ export function DashboardShell({
   const pathname = usePathname();
   const router = useRouter();
   const sidebarRef = useRef<HTMLElement | null>(null);
+  const isMessaging = pathname === "/dashboard/messages";
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 820px)");
@@ -182,7 +204,7 @@ export function DashboardShell({
   }
 
   return (
-    <div className="dashboard-root">
+    <div className={`dashboard-root${isMessaging ? " is-messaging" : ""}`}>
       <header className="dashboard-header">
         <button
           className="sidebar-menu-button"
@@ -245,7 +267,14 @@ export function DashboardShell({
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen}
             >
-              <UserRound aria-hidden="true" size={19} />
+              <ProfilePhotoImage
+                userId={userId}
+                hasPhoto={hasPhoto}
+                name={userName}
+                version={photoUpdatedAt}
+                size={32}
+                fallback={<UserRound aria-hidden="true" size={19} />}
+              />
             </button>
             {profileMenuOpen ? (
               <div className="profile-menu" role="menu">
@@ -323,7 +352,11 @@ export function DashboardShell({
           </div>
           <nav className="dashboard-nav" aria-label="Main navigation">
             {navigation
-              .filter(({ href }) => canAccessDashboardRoute(routeFromHref(href), permissions))
+              .filter((route) =>
+                route.roles
+                  ? route.roles.some((role) => roles.includes(role))
+                  : canAccessDashboardRoute(routeFromHref(route.href), permissions),
+              )
               .map(({ label, href, icon: Icon }) => {
                 const isActive =
                   pathname === href ||
@@ -353,7 +386,11 @@ export function DashboardShell({
               })}
           </nav>
         </aside>
-        <main className="dashboard-main">{children}</main>
+        <main
+          className={`dashboard-main${isMessaging ? " is-messaging" : ""}`}
+        >
+          {children}
+        </main>
       </div>
 
     </div>

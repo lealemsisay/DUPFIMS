@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
+import { ProfilePhotoImage } from "./profile-photo-image";
 
 type DirectoryUser = {
   id: string;
   username: string;
   fullName: string;
   status: string;
+  hasPhoto?: boolean;
   roles: Array<{ role: { name: string } }>;
   campuses: Array<{ campus: { name: string } }>;
   organizationalUnits: Array<{ organizationalUnit: { name: string } }>;
@@ -15,7 +18,7 @@ type DirectoryUser = {
 
 type DirectoryResponse = {
   users: DirectoryUser[];
-  pagination: { page: number; pageSize: number; total: number; pageCount: number };
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
 };
 
 const statusLabels: Record<string, string> = {
@@ -33,19 +36,23 @@ const statusLabels: Record<string, string> = {
  */
 export function UserDirectoryReadonly() {
   const [users, setUsers] = useState<DirectoryUser[]>([]);
-  const [page, setPage] = useState(1);
-  const [pageCount, setPageCount] = useState(1);
+  const [page, setPage] = useState(1); // last loaded chunk
+  const [hasMore, setHasMore] = useState(true);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const requestSeq = useRef(0);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (pageNum = 1, reset = true) => {
+    const seq = ++requestSeq.current;
+    if (reset) { setLoading(true); setLoadingMore(false); }
+    else { setLoadingMore(true); }
     setError("");
     try {
-      const params = new URLSearchParams({ page: String(page), pageSize: "20" });
+      const params = new URLSearchParams({ page: String(pageNum), pageSize: "20" });
       if (query.trim()) params.set("search", query.trim());
       const response = await fetch(`/api/user-directory?${params.toString()}`, {
         cache: "no-store",
@@ -61,15 +68,26 @@ export function UserDirectoryReadonly() {
         );
       }
       const data = body as DirectoryResponse;
-      setUsers(data.users ?? []);
-      setPageCount(Math.max(1, data.pagination?.pageCount ?? 1));
-      setTotal(data.pagination?.total ?? data.users?.length ?? 0);
+      if (seq !== requestSeq.current) return;
+      const incoming = data.users ?? [];
+      setUsers((current) => {
+        if (reset) return incoming;
+        const seen = new Set(current.map((user) => user.id));
+        return [...current, ...incoming.filter((user) => !seen.has(user.id))];
+      });
+      setTotal(data.pagination?.total ?? incoming.length ?? 0);
+      const currentPageNum = data.pagination?.page ?? pageNum;
+      const totalPages = data.pagination?.totalPages ?? 1;
+      setPage(currentPageNum);
+      setHasMore(currentPageNum < totalPages);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load accounts.");
+      if (seq === requestSeq.current) {
+        setError(cause instanceof Error ? cause.message : "Unable to load accounts.");
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) { if (reset) setLoading(false); else setLoadingMore(false); }
     }
-  }, [page, query]);
+  }, [query]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -78,9 +96,13 @@ export function UserDirectoryReadonly() {
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setPage(1);
     setQuery(search);
   }
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    void load(page + 1, false);
+  }, [hasMore, load, loading, loadingMore, page]);
 
   return (
     <section className="user-management" aria-labelledby="user-directory-title">
@@ -134,7 +156,14 @@ export function UserDirectoryReadonly() {
           <tbody>
             {users.map((user) => (
               <tr key={user.id}>
-                <td>{user.fullName}</td>
+                <td>
+                  <span className="user-name-cell">
+                    <span className="messaging-avatar" aria-hidden="true">
+                      <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
+                    </span>
+                    <span>{user.fullName}</span>
+                  </span>
+                </td>
                 <td>@{user.username}</td>
                 <td>{user.roles.map(({ role }) => role.name).join(", ") || "—"}</td>
                 <td>
@@ -159,27 +188,13 @@ export function UserDirectoryReadonly() {
         </table>
       </div>
 
-      <div className="user-pagination">
-        <button
-          className="user-secondary-button"
-          type="button"
-          onClick={() => setPage((value) => Math.max(1, value - 1))}
-          disabled={page <= 1 || loading}
-        >
-          Previous
-        </button>
-        <span>
-          Page {page} of {pageCount}
-        </span>
-        <button
-          className="user-secondary-button"
-          type="button"
-          onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
-          disabled={page >= pageCount || loading}
-        >
-          Next
-        </button>
-      </div>
+      <InfiniteScrollSentinel
+        hasMore={hasMore}
+        loading={loadingMore}
+        onLoadMore={loadMore}
+        loadedCount={users.length}
+        totalCount={total}
+      />
     </section>
   );
 }

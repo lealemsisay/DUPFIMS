@@ -84,6 +84,16 @@ function isSystemAdminPrivate(row: AuditRow) {
     entity === "SETTINGS"
   );
 }
+function auditTargetUserId(row: AuditRow): string | null {
+  if (row.entityType === "User") return row.entityId;
+  const detail = isAuditDetail(row.detail) ? row.detail : {};
+  for (const key of ["targetUserId", "affectedUserId", "userId", "approvedUserId", "assignedUserId"]) {
+    if (typeof detail[key] === "string") return detail[key];
+  }
+  return null;
+}
+function isAuditDetail(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null; }
+
 function logScope(row: AuditRow): "SYSTEM_ADMIN" | "UNIVERSITY" | "PF" | "STANDARD" {
   const roles = logActorRoles(row);
   if (roles.has(SYSTEM_ADMIN)) return "SYSTEM_ADMIN";
@@ -158,7 +168,6 @@ export function createAuditRouter(middleware: { requireSession: RequestHandler; 
       ...(input.action ? { action: { contains: input.action, mode: "insensitive" } } : {}),
       ...(input.entityType ? { entityType: { contains: input.entityType, mode: "insensitive" } } : {}),
       ...(input.actorId ? { actorId: input.actorId } : {}),
-      ...(input.targetUserId ? { entityType: "User", entityId: input.targetUserId } : {}),
       ...(input.from || input.to
         ? { createdAt: { ...(input.from ? { gte: new Date(input.from) } : {}), ...(input.to ? { lte: new Date(input.to) } : {}) } }
         : {}),
@@ -180,20 +189,35 @@ export function createAuditRouter(middleware: { requireSession: RequestHandler; 
       orderBy: { createdAt: "desc" },
       take: 5000, // no page-number pagination; client renders scroll + incremental rendering
     });
-    const logs = rows
+    const visibleRows = rows
       .filter((row) => canSee(row as AuditRow, actor))
       .filter((row) => categoryMatches(row as AuditRow, input.category))
-      .map((row) => ({
+      .filter((row) => !input.targetUserId || auditTargetUserId(row as AuditRow) === input.targetUserId);
+    const affectedUserIds = [...new Set(visibleRows.map((row) => auditTargetUserId(row as AuditRow)).filter((id): id is string => Boolean(id)))];
+    const affectedUsers = affectedUserIds.length
+      ? await prisma.user.findMany({ where: { id: { in: affectedUserIds } }, select: { id: true, username: true, fullName: true } })
+      : [];
+    const affectedById = new Map(affectedUsers.map((user) => [user.id, user]));
+    const logs = visibleRows.map((row) => {
+      const targetUserId = auditTargetUserId(row as AuditRow);
+      const target = targetUserId ? affectedById.get(targetUserId) ?? null : null;
+      return {
         id: row.id,
         actorId: row.actorId,
         actor: row.actor ? { id: row.actor.id, username: row.actor.username, fullName: row.actor.fullName } : null,
         action: row.action,
         entityType: row.entityType,
         entityId: row.entityId,
+        targetUserId,
+        targetUser: target,
         detail: row.detail,
         createdAt: row.createdAt.toISOString(),
         scope: logScope(row as AuditRow),
-      }));
+        category:
+          ["ACCOUNTS", "ROLES", "AUTH", "STUDENTS", "CASES", "INFORMATION", "MESSAGES", "SETTINGS", "EXPORTS", "SENSITIVE"]
+            .find((category) => categoryMatches(row as AuditRow, category)) ?? "OTHER",
+      };
+    });
 
     const canViewAll = actor.roles.has(SYSTEM_ADMIN);
     await prisma.auditLog.create({ data: { actorId: actor.id, action: "AUDIT_LOGS_ACCESSED", entityType: "AuditLog", detail: { filters: input, returned: logs.length, canViewAll } } });

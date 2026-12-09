@@ -475,6 +475,7 @@ a {
 }
 
 .notification-link {
+  position: relative;
   width: 36px;
   height: 36px;
   display: grid;
@@ -511,6 +512,7 @@ a {
   display: grid;
   place-items: center;
   border-radius: 50%;
+  overflow: hidden;
   background: rgba(255, 255, 255, 0.18);
   color: #fff;
   text-decoration: none;
@@ -576,6 +578,7 @@ a {
   --sidebar-width: 252px;
   width: min(1500px, 100%);
   height: calc(100vh - var(--dashboard-header-height));
+  height: calc(100dvh - var(--dashboard-header-height));
   margin: 0 auto;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -2549,17 +2552,51 @@ a {
   grid-column: 1 / -1;
 }
 
+.dashboard-root.is-messaging {
+  height: 100vh;
+  height: 100dvh;
+  height: var(--messaging-visible-height, 100dvh);
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* Messaging workspace */
+/* The messages page owns the remaining dashboard height: the page itself never
+   scrolls, only the message history does. This keeps the composer on screen. */
+.dashboard-main.is-messaging {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: calc(
+    var(--messaging-visible-height, 100dvh) - var(--dashboard-header-height)
+  );
+  padding: clamp(12px, 2vw, 24px);
+  padding-bottom: max(clamp(12px, 2vw, 24px), env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.dashboard-main.is-messaging > .messaging-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .messaging-workspace {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
 }
 
 .messaging-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
-  height: clamp(560px, calc(100vh - 210px), 860px);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
@@ -2805,6 +2842,7 @@ a {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background:
     radial-gradient(circle at 85% 15%, #f2f8f4 0, transparent 45%),
     #f7faf8;
@@ -2812,6 +2850,7 @@ a {
 
 .messaging-thread-header {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
@@ -2849,6 +2888,7 @@ a {
 
 .messaging-approval-note {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   margin: 0;
@@ -2860,9 +2900,11 @@ a {
 }
 
 .messaging-messages {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 18px 18px 8px;
   display: flex;
   flex-direction: column;
@@ -3021,9 +3063,10 @@ a {
 }
 
 .messaging-composer {
+  flex: 0 0 auto;
   border-top: 1px solid var(--line);
   background: #fff;
-  padding: 10px 14px 12px;
+  padding: 10px 14px max(12px, env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3033,12 +3076,14 @@ a {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+  min-width: 0;
 }
 
 .messaging-composer-row textarea {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 38px;
-  max-height: 140px;
+  max-height: min(140px, 32vh);
   resize: vertical;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -3050,6 +3095,8 @@ a {
 
 .messaging-composer-row .user-primary-button {
   min-height: 38px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .messaging-composer-reply {
@@ -3221,8 +3268,12 @@ a {
 
 @media (max-width: 820px) {
   .messaging-layout {
-    grid-template-columns: 1fr;
-    height: calc(100vh - 190px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-main.is-messaging {
+    padding: 8px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
   }
 
   .messaging-thread {
@@ -3619,3 +3670,44 @@ a {
   border-top: 1px solid rgba(0, 0, 0, 0.08);
   color: #b91c1c;
 }
+
+/* Consistent permission-checked profile images */
+.user-avatar img,
+.messaging-avatar img,
+.profile-avatar-large img,
+.user-name-cell .messaging-avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.user-name-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.user-name-cell > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.user-name-cell .messaging-avatar { width: 32px; height: 32px; flex: 0 0 auto; border-radius: 50%; overflow: hidden; }
+.member-name-button { display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.member-name-button > span:last-child { display: flex; flex-direction: column; }
+.member-name-button .messaging-avatar { width: 36px; height: 36px; border-radius: 50%; overflow: hidden; }
+
+/* Consistent readable API errors */
+.readable-error { margin-top: 12px; padding: 12px 14px; white-space: normal; }
+.readable-error p { margin: 6px 0; }
+.readable-error-category { margin-left: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.readable-error-wrapper { position: relative; margin-bottom: 12px; }
+.readable-error-wrapper > button { position: absolute; top: 8px; right: 8px; border: 0; background: none; cursor: pointer; }
+.profile-avatar-large img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+
+/* Group membership management */
+.group-member-tools { flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.group-member-picker { margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: #fff; }
+.group-member-options { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+
+/* Case attachment preview */
+.evidence-preview-backdrop { position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 20, 0.55); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.evidence-preview { display: flex; flex-direction: column; width: min(960px, 100%); max-height: 90vh; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.evidence-preview-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.evidence-preview-header h2 { margin: 0; font-size: 15px; color: #263d35; word-break: break-word; }
+.evidence-preview-body { flex: 1; min-height: 320px; overflow: auto; background: #f6f8f6; display: flex; align-items: center; justify-content: center; }
+.evidence-preview-body img { max-width: 100%; max-height: 70vh; object-fit: contain; display: block; }
+.evidence-preview-body iframe { width: 100%; height: 70vh; border: 0; background: #fff; }
+.evidence-preview-unavailable { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px; text-align: center; color: var(--muted); }
+.evidence-preview-footer { padding: 10px 16px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; }
