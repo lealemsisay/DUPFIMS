@@ -33,6 +33,7 @@ const MODEL_RELATIONS: Record<string, Record<string, RelationDef>> = {
     studentHistoryEntries: { kind: "many", target: "studentHistory", foreignKey: "actorId" },
     createdCases: { kind: "many", target: "disciplinaryCase", foreignKey: "createdById" },
     updatedCases: { kind: "many", target: "disciplinaryCase", foreignKey: "updatedById" },
+    forwardedCases: { kind: "many", target: "disciplinaryCase", foreignKey: "forwardedToPresidentById" },
     caseHistoryEntries: { kind: "many", target: "caseHistory", foreignKey: "actorId" },
     caseEvidenceUploads: { kind: "many", target: "caseEvidence", foreignKey: "uploadedById" },
     caseInvestigations: { kind: "many", target: "caseInvestigator", foreignKey: "userId" },
@@ -46,6 +47,8 @@ const MODEL_RELATIONS: Record<string, Record<string, RelationDef>> = {
     createdCustomFields: { kind: "many", target: "registrationCustomField", foreignKey: "createdById" },
     customFieldAnswers: { kind: "many", target: "customFieldAnswer", foreignKey: "userId" },
     informationHistory: { kind: "many", target: "informationHistory", foreignKey: "actorId" },
+    forwardedInformation: { kind: "many", target: "informationSubmission", foreignKey: "forwardedById" },
+    approvedForwardedInformation: { kind: "many", target: "informationSubmission", foreignKey: "presidentApprovedById" },
   },
   universityVicePresidentPosition: {
     assignedUser: { kind: "one", target: "user", foreignKey: "id", localKey: "assignedUserId" },
@@ -132,6 +135,7 @@ const MODEL_RELATIONS: Record<string, Record<string, RelationDef>> = {
     campus: { kind: "one", target: "campus", foreignKey: "id", localKey: "campusId" },
     createdBy: { kind: "one", target: "user", foreignKey: "id", localKey: "createdById" },
     updatedBy: { kind: "one", target: "user", foreignKey: "id", localKey: "updatedById" },
+    forwardedToPresidentBy: { kind: "one", target: "user", foreignKey: "id", localKey: "forwardedToPresidentById" },
     history: { kind: "many", target: "caseHistory", foreignKey: "caseId" },
     evidence: { kind: "many", target: "caseEvidence", foreignKey: "caseId" },
     investigators: { kind: "many", target: "caseInvestigator", foreignKey: "caseId" },
@@ -158,6 +162,8 @@ const MODEL_RELATIONS: Record<string, Record<string, RelationDef>> = {
   informationSubmission: {
     campus: { kind: "one", target: "campus", foreignKey: "id", localKey: "campusId" },
     createdBy: { kind: "one", target: "user", foreignKey: "id", localKey: "createdById" },
+    forwardedBy: { kind: "one", target: "user", foreignKey: "id", localKey: "forwardedById" },
+    presidentApprovedBy: { kind: "one", target: "user", foreignKey: "id", localKey: "presidentApprovedById" },
     history: { kind: "many", target: "informationHistory", foreignKey: "submissionId" },
   },
   informationHistory: {
@@ -376,6 +382,9 @@ const MODEL_DEFAULTS: Record<string, () => RecordRow> = {
     resolvedAt: null,
     createdById: null,
     updatedById: null,
+    forwardedToPresidentAt: null,
+    forwardedToPresidentById: null,
+    forwardReason: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   }),
@@ -403,6 +412,12 @@ const MODEL_DEFAULTS: Record<string, () => RecordRow> = {
     category: "General",
     priority: "NORMAL",
     status: "PENDING",
+    forwardedAt: null,
+    forwardedById: null,
+    forwardNote: null,
+    presidentApprovedAt: null,
+    presidentApprovedById: null,
+    distributedToUserIds: [],
     createdAt: new Date(),
     updatedAt: new Date(),
   }),
@@ -712,6 +727,18 @@ class InMemoryPrismaStore {
       const needle = modeInsensitive ? filter.endsWith.toLowerCase() : filter.endsWith;
       const hay = modeInsensitive ? value.toLowerCase() : value;
       if (!hay.endsWith(needle)) return false;
+    }
+    if ("has" in filter) {
+      if (!Array.isArray(value) || !value.includes(filter.has)) return false;
+    }
+    if ("hasSome" in filter && Array.isArray(filter.hasSome)) {
+      if (!Array.isArray(value) || !filter.hasSome.some((item) => value.includes(item))) {
+        return false;
+      }
+    }
+    if ("isEmpty" in filter && typeof filter.isEmpty === "boolean") {
+      const empty = !Array.isArray(value) || value.length === 0;
+      if (filter.isEmpty !== empty) return false;
     }
     return true;
   }
@@ -1136,7 +1163,7 @@ class InMemoryPrismaStore {
           "dashboard:read", "users:manage", "users:read", "users:request",
           "student:read", "student:manage", "student:import", "settings:manage",
           "customfields:manage", "case:read", "case:manage", "information:read",
-          "information:submit", "information:manage", "information:review",
+          "information:submit", "information:manage", "information:review", "information:forward",
           "notifications:read", "messages:read", "messages:send", "messages:broadcast",
           "messages:approve", "reports:read", "reports:manage", "delegations:manage", "audit:read",
         ],
@@ -1155,7 +1182,7 @@ class InMemoryPrismaStore {
         name: "Secretary",
         description: "Coordinates Peace Forum records and communications.",
         perms: [
-          "dashboard:read", "users:read", "users:request", "student:read", "student:manage",
+          "dashboard:read", "users:read", "student:read", "student:manage",
           "case:read", "case:manage", "information:read", "information:submit",
           "notifications:read", "messages:read", "messages:send", "reports:read", "reports:manage",
         ],
@@ -1168,38 +1195,38 @@ class InMemoryPrismaStore {
       {
         name: "Peace Values Education",
         description: "Supports peace values education activities.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "Women Affairs",
         description: "Supports women affairs activities.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "Media and Communication",
         description: "Coordinates Peace Forum media and communications.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "Rapid Response and Early Warning",
         description: "Coordinates early warning information and rapid response.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:read", "information:submit", "information:manage", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "information:manage", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "Command Post",
         description: "Coordinates command post information flow.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "Campus Police",
         description: "Supports campus safety operations.",
-        perms: ["case:read", "case:manage", "dashboard:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
+        perms: ["case:read", "case:manage", "dashboard:read", "student:read", "information:read", "information:submit", "notifications:read", "messages:read", "messages:send"],
       },
       {
         name: "University President",
         description: "University leadership account.",
         isGlobal: true,
-        perms: ["dashboard:read", "student:read", "student:import", "information:read", "notifications:read", "messages:read", "messages:send", "messages:broadcast", "reports:read", "audit:read", "profile:contact:read"],
+        perms: ["dashboard:read", "users:read", "users:manage", "users:approve", "campuses:manage", "student:read", "student:import", "case:read", "information:read", "notifications:read", "messages:read", "messages:send", "messages:broadcast", "reports:read", "audit:read", "profile:contact:read"],
       },
       {
         name: "University Vice President",
@@ -1211,17 +1238,17 @@ class InMemoryPrismaStore {
         name: "President's Office Chairman",
         description: "Chairs the University President's office.",
         isGlobal: true,
-        perms: ["dashboard:read", "information:read", "notifications:read", "messages:read", "messages:send", "messages:broadcast", "reports:read", "reports:manage", "users:read", "users:request", "users:approve", "audit:read", "profile:contact:read"],
+        perms: ["dashboard:read", "information:read", "notifications:read", "messages:read", "messages:send", "messages:broadcast", "reports:read", "reports:manage", "users:read", "users:approve", "audit:read", "profile:contact:read"],
       },
       {
         name: "President's Office Staff",
         description: "Supports the University President's office.",
-        perms: ["dashboard:read", "users:request", "information:read", "notifications:read", "messages:read"],
+        perms: ["dashboard:read", "notifications:read", "messages:read"],
       },
       {
         name: "System Administrator",
         description: "Manages technical configuration and user accounts.",
-        perms: ["dashboard:read", "users:manage", "users:read", "users:request", "campuses:manage", "notifications:read"],
+        perms: ["dashboard:read", "users:manage", "users:read", "users:request", "notifications:read"],
       },
     ];
 
@@ -1431,16 +1458,19 @@ class InMemoryPrismaStore {
       },
     ];
 
+    const createdActors = new Map<string, RecordRow>();
     for (const actor of additionalActors) {
       const user = this.insertRow("user", {
         username: actor.username,
         email: `${actor.username}@du.edu.et`,
+        phoneNumber: `+2519110${String(createdActors.size + 10).padStart(4, "0")}`,
         fullName: actor.fullName,
         passwordHash: demoHash,
         status: "ACTIVE",
         mustChangePassword: false,
         isProtectedAccount: false,
       });
+      createdActors.set(actor.username, user);
       const roleId = roleMap.get(actor.roleName);
       if (roleId) {
         this.insertRow("userRole", { userId: user.id, roleId });
@@ -1476,6 +1506,151 @@ class InMemoryPrismaStore {
       }
     }
 
+    // Link Peace Forum member accounts to student housing/academic details (Block & Dorm)
+    const pfMemberProfiles: Array<{
+      user: RecordRow | undefined;
+      studentId: string;
+      sex: "MALE" | "FEMALE";
+      campusIndex: number;
+      department: string;
+      block: string;
+      dormitory: string;
+      room: string;
+      yearOfStudy: number;
+    }> = [
+      {
+        user: presidentUser,
+        studentId: "DU/1400/14",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Peace and Development Studies",
+        block: "Block A",
+        dormitory: "Dorm 101",
+        room: "R-01",
+        yearOfStudy: 4,
+      },
+      {
+        user: createdActors.get("vp"),
+        studentId: "DU/1403/14",
+        sex: "FEMALE",
+        campusIndex: 0,
+        department: "Law",
+        block: "Block B",
+        dormitory: "Dorm 204",
+        room: "R-02",
+        yearOfStudy: 4,
+      },
+      {
+        user: secretaryUser,
+        studentId: "DU/1404/15",
+        sex: "FEMALE",
+        campusIndex: 0,
+        department: "Public Administration",
+        block: "Block B",
+        dormitory: "Dorm 208",
+        room: "R-04",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("representative"),
+        studentId: "DU/1405/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Political Science",
+        block: "Block C",
+        dormitory: "Dorm 302",
+        room: "R-03",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("peacevalues"),
+        studentId: "DU/1406/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Civics and Ethical Studies",
+        block: "Block C",
+        dormitory: "Dorm 305",
+        room: "R-01",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("womenaffairs"),
+        studentId: "DU/1407/15",
+        sex: "FEMALE",
+        campusIndex: 0,
+        department: "Sociology",
+        block: "Block D",
+        dormitory: "Dorm 112",
+        room: "R-02",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("media"),
+        studentId: "DU/1408/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Journalism and Communication",
+        block: "Block A",
+        dormitory: "Dorm 118",
+        room: "R-05",
+        yearOfStudy: 2,
+      },
+      {
+        user: createdActors.get("earlywarning"),
+        studentId: "DU/1409/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Computer Science",
+        block: "Block E",
+        dormitory: "Dorm 401",
+        room: "R-02",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("commandpost"),
+        studentId: "DU/1410/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Management",
+        block: "Block E",
+        dormitory: "Dorm 406",
+        room: "R-03",
+        yearOfStudy: 3,
+      },
+      {
+        user: createdActors.get("campuspolice"),
+        studentId: "DU/1411/15",
+        sex: "MALE",
+        campusIndex: 0,
+        department: "Criminology & Security",
+        block: "Block F",
+        dormitory: "Dorm 105",
+        room: "R-01",
+        yearOfStudy: 4,
+      },
+    ];
+
+    for (const member of pfMemberProfiles) {
+      if (!member.user) continue;
+      this.insertRow("student", {
+        studentId: member.studentId,
+        fullName: member.user.fullName,
+        sex: member.sex,
+        phoneNumber: member.user.phoneNumber ?? null,
+        campusId: campusRows[member.campusIndex]?.id ?? campusRows[0].id,
+        department: member.department,
+        program: "Regular",
+        batch: "2023",
+        academicYear: "2026",
+        yearOfStudy: member.yearOfStudy,
+        block: member.block,
+        dormitory: member.dormitory,
+        room: member.room,
+        userId: member.user.id,
+        createdById: presidentUser.id,
+      });
+    }
+
     // Sample students & cases for realistic dashboard metrics
     const s1 = this.insertRow("student", {
       studentId: "DU/1401/15",
@@ -1488,6 +1663,8 @@ class InMemoryPrismaStore {
       batch: "2023",
       academicYear: "2026",
       yearOfStudy: 3,
+      block: "Block 4",
+      dormitory: "Dorm 210",
       createdById: presidentUser.id,
     });
     const s2 = this.insertRow("student", {
@@ -1501,6 +1678,8 @@ class InMemoryPrismaStore {
       batch: "2024",
       academicYear: "2026",
       yearOfStudy: 2,
+      block: "Chichu Block 2",
+      dormitory: "Dorm 104",
       createdById: presidentUser.id,
     });
 

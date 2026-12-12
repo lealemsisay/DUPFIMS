@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
+import { formatAuditEvent } from "@/lib/audit-formatter";
 
 type AuditEntry = {
   id: string;
@@ -55,17 +56,43 @@ export function AuditLogsWorkspace() {
 
   return (
     <section className="module-page audit-logs-page" aria-labelledby="audit-logs-title">
-      <div className="dashboard-welcome"><div><h1 id="audit-logs-title">Audit Logs</h1><p>Immutable system activity · {retentionMonths}-month minimum retention · no automatic deletion</p></div>
-        <button type="button" className="user-icon-button" aria-label="Refresh audit logs" onClick={() => void load()}><RefreshCw size={16} /></button></div>
+      <div className="dashboard-welcome">
+        <div>
+          <h1 id="audit-logs-title">Audit Logs</h1>
+          <p>Immutable system activity · {retentionMonths}-month minimum retention · no automatic deletion</p>
+        </div>
+        <button type="button" className="user-icon-button" aria-label="Refresh audit logs" onClick={() => void load()}>
+          <RefreshCw size={16} />
+        </button>
+      </div>
 
       {error ? <p role="alert" className="dashboard-signout-error">{error}</p> : null}
 
       <div className="user-list-card">
         <div className="user-filters audit-log-filters" role="search">
-          <label><span>Search</span><div className="user-search"><Search size={14} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Actor, action, entity, ID" /></div></label>
-          <label><span>Category</span><select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>{categories.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label><span>Action</span><input value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. LOGIN" /></label>
-          <label><span>Entity type</span><input value={entityType} onChange={(e) => setEntityType(e.target.value)} placeholder="User, Student…" /></label>
+          <label>
+            <span>Search</span>
+            <div className="user-search">
+              <Search size={14} />
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Actor, event, entity" />
+            </div>
+          </label>
+          <label>
+            <span>Category</span>
+            <select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
+              {categories.map((value) => (
+                <option key={value} value={value}>{value}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Action</span>
+            <input value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. Role changed" />
+          </label>
+          <label>
+            <span>Entity type</span>
+            <input value={entityType} onChange={(e) => setEntityType(e.target.value)} placeholder="User, Student…" />
+          </label>
           <label><span>From</span><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label><span>To</span><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         </div>
@@ -76,8 +103,79 @@ export function AuditLogsWorkspace() {
           <p className="messaging-empty">No permitted audit records match.</p>
         ) : (
           <div className="user-table-wrap audit-log-table-wrap">
-            <table className="user-table audit-log-table"><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Entity</th><th>Scope</th><th>Details</th></tr></thead>
-              <tbody>{entries.map((entry) => <tr key={entry.id}><td>{new Date(entry.createdAt).toLocaleString()}</td><td>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System / unknown"}</td><td><code>{entry.action}</code></td><td>{entry.entityType}{entry.entityId ? <><br /><small>{entry.entityId}</small></> : null}</td><td>{entry.scope}</td><td><pre className="audit-log-detail">{entry.detail ? JSON.stringify(entry.detail, null, 2) : "—"}</pre></td></tr>)}</tbody>
+            <table className="user-table audit-log-table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Actor</th>
+                  <th>Category &amp; Event</th>
+                  <th>Target</th>
+                  <th>Scope</th>
+                  <th>Readable Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry) => {
+                  const formatted = formatAuditEvent({
+                    action: entry.action,
+                    entityType: entry.entityType,
+                    detail: entry.detail,
+                    actorName: entry.actor?.fullName,
+                  });
+                  return (
+                    <tr key={entry.id}>
+                      <td>{new Date(entry.createdAt).toLocaleString()}</td>
+                      <td>
+                        {entry.actor ? (
+                          <>
+                            <strong>{entry.actor.fullName}</strong>
+                            <span className="user-table-secondary">@{entry.actor.username}</span>
+                          </>
+                        ) : (
+                          "System / Automated"
+                        )}
+                      </td>
+                      <td>
+                        <span className="audit-category-badge">{formatted.category}</span>
+                        <span className="user-table-secondary" style={{ color: "#20372c", fontWeight: 600 }}>
+                          {formatted.title}
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{entry.entityType}</strong>
+                        {entry.entityId ? <span className="user-table-secondary">Ref: {entry.entityId}</span> : null}
+                      </td>
+                      <td>{entry.scope}</td>
+                      <td>
+                        <div className="audit-detail-formatted">
+                          <p className="audit-detail-summary">{formatted.summary}</p>
+                          {formatted.changes.length > 0 ? (
+                            <div className="audit-changes-list">
+                              {formatted.changes.map((change, index) => (
+                                <span key={`${change.field}-${index}`} className="audit-change-pill">
+                                  <strong>{change.field}:</strong>{" "}
+                                  {change.from !== undefined && change.to !== undefined
+                                    ? `${change.from} → ${change.to}`
+                                    : change.to ?? change.from ?? "Updated"}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          {formatted.attributes.length > 0 ? (
+                            <div className="audit-attr-list">
+                              {formatted.attributes.map((attr) => (
+                                <span key={attr.label}>
+                                  <strong>{attr.label}:</strong> {attr.value}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
             </table>
           </div>
         )}

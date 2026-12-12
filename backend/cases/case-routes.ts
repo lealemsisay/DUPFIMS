@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import {
   createCase,
+  forwardCaseToPresident,
   getCase,
   getCaseEvidence,
   listCases,
@@ -16,6 +17,7 @@ import { getCaseActor, requireCasePermission } from "./case-access";
 import {
   caseQuerySchema,
   createCaseSchema,
+  forwardCaseSchema,
   studentLookupSchema,
   updateCaseSchema,
 } from "./case-validation";
@@ -159,6 +161,21 @@ export function createCaseRouter({
       const input = updateCaseSchema.parse(request.body);
       response.json({
         case: await updateCase(
+          request.authenticatedUser!.id,
+          paramValue(request.params.caseId),
+          input,
+        ),
+      });
+    }),
+  );
+
+  router.post(
+    "/:caseId/forward",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = forwardCaseSchema.parse(request.body);
+      response.json({
+        case: await forwardCaseToPresident(
           request.authenticatedUser!.id,
           paramValue(request.params.caseId),
           input,

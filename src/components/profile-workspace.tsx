@@ -14,6 +14,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import { useProfileImagePreview } from "./profile-image-preview";
 
 type Profile = {
   id: string;
@@ -78,6 +79,7 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function ProfileWorkspace() {
   const router = useRouter();
+  const { openPreview } = useProfileImagePreview();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -239,14 +241,29 @@ export function ProfileWorkspace() {
 
       <div className="detail-split-layout">
         <aside className="detail-summary-card" aria-label="Account summary">
-          <div className="detail-summary-avatar">
-            {photoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element -- authenticated profile photo stream
+          {photoUrl ? (
+            <button
+              type="button"
+              className="detail-summary-avatar detail-summary-avatar-btn"
+              onClick={() =>
+                openPreview({
+                  src: photoUrl,
+                  alt: `${profile.fullName} profile photo`,
+                  title: profile.fullName,
+                  subtitle: `@${profile.username}`,
+                })
+              }
+              aria-label={`View larger profile photo for ${profile.fullName}`}
+              title="Click to enlarge profile photo"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element -- authenticated profile photo stream */}
               <img src={photoUrl} alt={`${profile.fullName} profile photo`} />
-            ) : (
+            </button>
+          ) : (
+            <div className="detail-summary-avatar">
               <UserRound size={42} aria-hidden="true" />
-            )}
-          </div>
+            </div>
+          )}
           <h1 className="detail-summary-name">{profile.fullName}</h1>
           <p className="detail-summary-subtitle">
             @{profile.username} · {profile.roles.map((role) => role.name).join(", ")}

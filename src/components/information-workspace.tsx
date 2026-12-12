@@ -1,11 +1,18 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Plus, Send } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { formatAuditEvent } from "@/lib/audit-formatter";
 import { RowActionMenu } from "./row-action-menu";
 
 type Person = { id: string; fullName: string; username: string };
+type DistributionRecipient = {
+  id: string;
+  fullName: string;
+  username: string;
+  roleName: string;
+};
 type Submission = {
   id: string;
   title: string;
@@ -17,6 +24,14 @@ type Submission = {
   createdById: string;
   createdAt: string;
   updatedAt: string;
+  forwardedAt?: string | null;
+  forwardedBy?: Person | null;
+  forwardNote?: string | null;
+  presidentApprovedAt?: string | null;
+  presidentApprovedBy?: Person | null;
+  presidentNote?: string | null;
+  distributedToUserIds?: string[];
+  distributedRecipients?: DistributionRecipient[];
   campus: { id: string; name: string; code: string };
   createdBy: Person;
   history?: {
@@ -33,6 +48,10 @@ type Options = {
   campuses: { id: string; name: string; code: string }[];
   canReview: boolean;
   canSubmit: boolean;
+  canForward: boolean;
+  canDistribute: boolean;
+  isLeadershipViewer: boolean;
+  distributionRecipients: DistributionRecipient[];
 };
 type ListResult = {
   items: Submission[];
@@ -91,6 +110,10 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
 
   const [viewing, setViewing] = useState<Submission>();
   const [note, setNote] = useState("");
+  const [forwardNote, setForwardNote] = useState("");
+  const [distributeNote, setDistributeNote] = useState("");
+  const [selectedRecipientIds, setSelectedRecipientIds] = useState<string[]>([]);
+  const [workflowBusy, setWorkflowBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -144,6 +167,11 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
 
   async function openView(item: Submission) {
     setNote("");
+    setForwardNote("");
+    setDistributeNote("");
+    setSelectedRecipientIds(
+      options?.distributionRecipients?.map((recipient) => recipient.id) ?? [],
+    );
     setError("");
     try {
       setViewing(await infoRequest<Submission>(`/api/information/${encodeURIComponent(item.id)}`));
@@ -184,6 +212,7 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
 
   async function review(decision: string) {
     if (!viewing) return;
+    setWorkflowBusy(true);
     setError("");
     setNotice("");
     try {
@@ -196,7 +225,62 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to review submission.");
+    } finally {
+      setWorkflowBusy(false);
     }
+  }
+
+  async function forwardToLeadership() {
+    if (!viewing) return;
+    setWorkflowBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await infoRequest(`/api/information/${encodeURIComponent(viewing.id)}/forward`, {
+        method: "POST",
+        body: JSON.stringify({ note: forwardNote.trim() || undefined }),
+      });
+      setViewing(undefined);
+      setNotice("Information formally forwarded to university leadership.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to forward information.");
+    } finally {
+      setWorkflowBusy(false);
+    }
+  }
+
+  async function distributeToLeadership() {
+    if (!viewing) return;
+    if (selectedRecipientIds.length === 0) {
+      setError("Select at least one authorized recipient.");
+      return;
+    }
+    setWorkflowBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await infoRequest(`/api/information/${encodeURIComponent(viewing.id)}/distribute`, {
+        method: "POST",
+        body: JSON.stringify({
+          recipientIds: selectedRecipientIds,
+          note: distributeNote.trim() || undefined,
+        }),
+      });
+      setViewing(undefined);
+      setNotice("Forwarded information approved and distributed to selected university leaders.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to distribute information.");
+    } finally {
+      setWorkflowBusy(false);
+    }
+  }
+
+  function toggleRecipient(id: string) {
+    setSelectedRecipientIds((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
   }
 
   const totalPages = list ? Math.max(1, Math.ceil(list.total / list.pageSize)) : 1;
@@ -210,9 +294,11 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
         <div>
           <h1 id="information-title">Information Flow</h1>
           <p>
-            {options?.canReview
-              ? "Review information submitted from all campuses."
-              : "Submit information and track its review."}
+            {options?.isLeadershipViewer
+              ? "Review Peace Forum submissions formally forwarded by the Peace Forum President."
+              : options?.canReview
+                ? "Review Peace Forum submissions and formally forward approved items to university leadership."
+                : "Submit Peace Forum updates and track review and leadership forwarding."}
           </p>
         </div>
         {options?.canSubmit ? (
@@ -272,6 +358,7 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
                 <th scope="col">Campus</th>
                 <th scope="col">Priority</th>
                 <th scope="col">Status</th>
+                <th scope="col">Leadership Forwarding</th>
                 <th scope="col">Submitted by</th>
                 <th scope="col">Date</th>
                 <th scope="col">Actions</th>
@@ -279,9 +366,15 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={8} className="user-table-message">Loading…</td></tr>
+                <tr><td colSpan={9} className="user-table-message">Loading…</td></tr>
               ) : !list || list.items.length === 0 ? (
-                <tr><td colSpan={8} className="user-table-message">No information submissions found.</td></tr>
+                <tr>
+                  <td colSpan={9} className="user-table-message">
+                    {options?.isLeadershipViewer
+                      ? "No information items have been formally forwarded to you yet."
+                      : "No information submissions found."}
+                  </td>
+                </tr>
               ) : list.items.map((item) => (
                 <tr key={item.id}>
                   <td><strong>{item.title}</strong></td>
@@ -292,6 +385,15 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
                     <span className={`user-status ${item.status === "APPROVED" ? "user-status-active" : "user-status-inactive"}`}>
                       {statusLabels[item.status] ?? item.status}
                     </span>
+                  </td>
+                  <td>
+                    {item.presidentApprovedAt ? (
+                      <span className="user-status user-status-approved">Distributed</span>
+                    ) : item.forwardedAt ? (
+                      <span className="user-status user-status-pending_approval">Forwarded</span>
+                    ) : (
+                      <span className="user-table-secondary">Peace Forum Internal</span>
+                    )}
                   </td>
                   <td>{item.createdBy.fullName}</td>
                   <td>{new Date(item.createdAt).toLocaleString()}</td>
@@ -367,46 +469,162 @@ export function InformationWorkspace({ currentUserId }: { currentUserId: string 
               <h2 id="info-view-title">{viewing.title}</h2>
               <button type="button" className="user-icon-button" onClick={() => setViewing(undefined)} aria-label="Close dialog">×</button>
             </header>
-            <dl className="user-detail-grid">
-              <div><dt>Information ID</dt><dd>{viewing.id}</dd></div>
-              <div><dt>Status</dt><dd>{statusLabels[viewing.status] ?? viewing.status}</dd></div>
-              <div><dt>Category</dt><dd>{viewing.category}</dd></div>
-              <div><dt>Priority</dt><dd>{viewing.priority}</dd></div>
-              <div><dt>Campus</dt><dd>{viewing.campus.name}</dd></div>
-              <div><dt>Submitted by</dt><dd>{viewing.createdBy.fullName}</dd></div>
-            </dl>
-            <p style={{ whiteSpace: "pre-wrap", margin: "12px 0" }}>{viewing.content}</p>
-            <h3>History</h3>
-            <ul>
-              {viewing.history?.map((entry) => (
-                <li key={entry.id}>
-                  {new Date(entry.createdAt).toLocaleString()} · {entry.action}
-                  {entry.actor ? ` · ${entry.actor.fullName}` : ""}
-                  {entry.detail?.note ? ` — ${entry.detail.note}` : ""}
-                </li>
-              ))}
-            </ul>
-            {options?.canReview && viewing.status === "PENDING" ? (
-              <div className="user-form">
-                <label>Note (required to reject, return or request details)
-                  <textarea rows={3} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
-                </label>
-                {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
-                <div className="user-dialog-actions">
-                  <button type="button" className="user-secondary-button" onClick={() => void review("DETAILS_REQUESTED")}>Request details</button>
-                  <button type="button" className="user-secondary-button" onClick={() => void review("RETURNED")}>Return</button>
-                  <button type="button" className="user-secondary-button" onClick={() => void review("REJECTED")}>Reject</button>
-                  <button type="button" className="user-primary-button" onClick={() => void review("APPROVED")}>Approve</button>
+            <div className="user-detail-content">
+              <dl className="user-detail-grid">
+                <div><dt>Information ID</dt><dd>{viewing.id}</dd></div>
+                <div><dt>Status</dt><dd>{statusLabels[viewing.status] ?? viewing.status}</dd></div>
+                <div><dt>Category</dt><dd>{viewing.category}</dd></div>
+                <div><dt>Priority</dt><dd>{viewing.priority}</dd></div>
+                <div><dt>Campus</dt><dd>{viewing.campus.name}</dd></div>
+                <div><dt>Submitted by</dt><dd>{viewing.createdBy.fullName}</dd></div>
+                <div>
+                  <dt>Forwarded to leadership</dt>
+                  <dd>
+                    {viewing.forwardedAt
+                      ? `${viewing.forwardedBy?.fullName ?? "Peace Forum President"} (${new Date(viewing.forwardedAt).toLocaleString()})`
+                      : "Not forwarded (Peace Forum internal)"}
+                  </dd>
                 </div>
-              </div>
-            ) : (
+                <div>
+                  <dt>Presidential approval</dt>
+                  <dd>
+                    {viewing.presidentApprovedAt
+                      ? `${viewing.presidentApprovedBy?.fullName ?? "University President"} (${new Date(viewing.presidentApprovedAt).toLocaleString()})`
+                      : "Pending presidential distribution"}
+                  </dd>
+                </div>
+              </dl>
+
+              {viewing.forwardNote ? (
+                <p className="user-alert" style={{ marginTop: 12 }}>
+                  <strong>Forwarding note:</strong> {viewing.forwardNote}
+                </p>
+              ) : null}
+              {viewing.presidentNote ? (
+                <p className="user-alert is-success" style={{ marginTop: 8 }}>
+                  <strong>University President note:</strong> {viewing.presidentNote}
+                </p>
+              ) : null}
+              {viewing.distributedRecipients && viewing.distributedRecipients.length > 0 ? (
+                <p className="user-field-hint" style={{ marginTop: 8 }}>
+                  <strong>Distributed to:</strong>{" "}
+                  {viewing.distributedRecipients
+                    .map((recipient) => `${recipient.fullName} (${recipient.roleName})`)
+                    .join(", ")}
+                </p>
+              ) : null}
+
+              <p style={{ whiteSpace: "pre-wrap", margin: "14px 0" }}>{viewing.content}</p>
+
+              <h3 className="user-history-title">Approval &amp; Forwarding History</h3>
+              {viewing.history && viewing.history.length > 0 ? (
+                <ul className="user-history-list">
+                  {viewing.history.map((entry) => {
+                    const formatted = formatAuditEvent({
+                      action: entry.action,
+                      entityType: "InformationSubmission",
+                      detail: entry.detail,
+                      actorName: entry.actor?.fullName,
+                    });
+                    return (
+                      <li key={entry.id}>
+                        <strong>{formatted.title}</strong>
+                        <span>{entry.actor?.fullName ?? "System"}</span>
+                        <time>{new Date(entry.createdAt).toLocaleString()}</time>
+                        {entry.detail?.note ? <span>Note: {entry.detail.note}</span> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="user-empty-history">No workflow history recorded yet.</p>
+              )}
+
+              {options?.canReview && viewing.status === "PENDING" ? (
+                <div className="info-forwarding-box">
+                  <label>Note (required to reject, return or request details)
+                    <textarea rows={3} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
+                  </label>
+                  {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+                  <div className="user-dialog-actions">
+                    <button type="button" className="user-secondary-button" disabled={workflowBusy} onClick={() => void review("DETAILS_REQUESTED")}>Request details</button>
+                    <button type="button" className="user-secondary-button" disabled={workflowBusy} onClick={() => void review("RETURNED")}>Return</button>
+                    <button type="button" className="user-secondary-button" disabled={workflowBusy} onClick={() => void review("REJECTED")}>Reject</button>
+                    <button type="button" className="user-primary-button" disabled={workflowBusy} onClick={() => void review("APPROVED")}>Approve</button>
+                  </div>
+                </div>
+              ) : null}
+
+              {options?.canForward && viewing.status === "APPROVED" && !viewing.forwardedAt ? (
+                <div className="info-forwarding-box">
+                  <strong>Forward to University Leadership</strong>
+                  <p className="user-field-hint" style={{ margin: 0 }}>
+                    Only the Peace Forum President may formally forward approved information to the University President and President&apos;s Office.
+                  </p>
+                  <label>Forwarding note (optional)
+                    <textarea rows={2} maxLength={2000} value={forwardNote} onChange={(event) => setForwardNote(event.target.value)} placeholder="Add context for University Leadership…" />
+                  </label>
+                  {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+                  <div className="user-dialog-actions">
+                    <button
+                      type="button"
+                      className="user-primary-button"
+                      disabled={workflowBusy}
+                      onClick={() => void forwardToLeadership()}
+                    >
+                      <Send size={14} aria-hidden="true" />
+                      {workflowBusy ? "Forwarding…" : "Forward to University Leadership"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {options?.canDistribute && viewing.forwardedAt && !viewing.presidentApprovedAt ? (
+                <div className="info-forwarding-box">
+                  <strong>University President Approval &amp; Distribution</strong>
+                  <p className="user-field-hint" style={{ margin: 0 }}>
+                    Select the authorized university leadership recipients who should receive this forwarded report (System Administrators are excluded).
+                  </p>
+                  <div className="info-recipient-checklist">
+                    {options.distributionRecipients.map((recipient) => (
+                      <label key={recipient.id} className="info-recipient-option">
+                        <input
+                          type="checkbox"
+                          checked={selectedRecipientIds.includes(recipient.id)}
+                          onChange={() => toggleRecipient(recipient.id)}
+                        />
+                        <span>
+                          <strong>{recipient.fullName}</strong>
+                          <small>{recipient.roleName}</small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <label>Approval &amp; distribution note (optional)
+                    <textarea rows={2} maxLength={2000} value={distributeNote} onChange={(event) => setDistributeNote(event.target.value)} placeholder="Add directives or remarks…" />
+                  </label>
+                  {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
+                  <div className="user-dialog-actions">
+                    <button
+                      type="button"
+                      className="user-primary-button"
+                      disabled={workflowBusy}
+                      onClick={() => void distributeToLeadership()}
+                    >
+                      <Send size={14} aria-hidden="true" />
+                      {workflowBusy ? "Distributing…" : "Approve & Distribute"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               <div className="user-dialog-actions">
                 {canEdit(viewing) ? (
                   <button type="button" className="user-primary-button" onClick={() => openEdit(viewing)}>Edit and resubmit</button>
                 ) : null}
                 <button type="button" className="user-secondary-button" onClick={() => setViewing(undefined)}>Close</button>
               </div>
-            )}
+            </div>
           </section>
         </div>
       ) : null}

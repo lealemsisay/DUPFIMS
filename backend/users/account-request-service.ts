@@ -52,6 +52,8 @@ export async function resolveAccountRequestActor(userId: string) {
   return getAccountRequestActor(roles);
 }
 
+export type ApproverScope = "UNIVERSITY_VICE_PRESIDENT" | "PEACE_FORUM" | null;
+
 export function getAccountRequestActor(roles: RequestActorRole[]) {
   const allowedTargetRoles = allowedTargetRoleNamesForActor(roles);
   const creatorRole = roles.find(
@@ -59,20 +61,35 @@ export function getAccountRequestActor(roles: RequestActorRole[]) {
       Object.hasOwn(creatorTargetRoleNames, name) &&
       permissions.includes("users:request"),
   );
-  const approverRole = roles.find(
+  const isChairman = roles.some(
     ({ name, permissions }) =>
       name === "President's Office Chairman" &&
       permissions.includes("users:approve"),
   );
-  if ((!creatorRole || allowedTargetRoles.size === 0) && !approverRole) {
+  const isUniversityPresident = roles.some(
+    ({ name, permissions }) =>
+      name === "University President" &&
+      permissions.includes("users:approve"),
+  );
+  const approverScope: ApproverScope = isUniversityPresident
+    ? "UNIVERSITY_VICE_PRESIDENT"
+    : isChairman
+      ? "PEACE_FORUM"
+      : null;
+  if ((!creatorRole || allowedTargetRoles.size === 0) && !approverScope) {
     throw new AccountRequestServiceError(
       "You are not authorized to submit or review account requests.",
       403,
     );
   }
   return {
-    role: (approverRole?.name ?? creatorRole?.name) as AccountRequestRole,
-    canApprove: Boolean(approverRole),
+    role: (isUniversityPresident
+      ? "University President"
+      : isChairman
+        ? "President's Office Chairman"
+        : creatorRole?.name) as AccountRequestRole,
+    canApprove: Boolean(approverScope),
+    approverScope,
     canRequest: Boolean(creatorRole && allowedTargetRoles.size > 0),
     allowedTargetRoles,
   };
@@ -136,7 +153,10 @@ async function requireAccountCreator(userId: string, targetRoleId?: string) {
   return allowedTargetRoles;
 }
 
-async function requireChairmanAuthorizer(userId: string) {
+async function requireAccountApprover(
+  userId: string,
+  requestId?: string,
+) {
   const roles = await loadActorRoles(userId);
   const isChairman =
     roles?.some(
@@ -144,11 +164,38 @@ async function requireChairmanAuthorizer(userId: string) {
         name === "President's Office Chairman" &&
         permissions.includes("users:approve"),
     ) ?? false;
-  if (!isChairman) {
+  const isUniversityPresident =
+    roles?.some(
+      ({ name, permissions }) =>
+        name === "University President" &&
+        permissions.includes("users:approve"),
+    ) ?? false;
+  if (!isChairman && !isUniversityPresident) {
     throw new AccountRequestServiceError(
-      "Only the President's Office Chairman can decide account requests.",
+      "Only the President's Office Chairman or University President can decide account requests.",
       403,
     );
+  }
+  if (requestId) {
+    const request = await prisma.userAccountRequest.findUnique({
+      where: { id: requestId },
+      select: { role: { select: { name: true } } },
+    });
+    if (request) {
+      const isUvpRequest = request.role.name === "University Vice President";
+      if (isUvpRequest && !isUniversityPresident) {
+        throw new AccountRequestServiceError(
+          "Only the University President can decide University Vice President account requests.",
+          403,
+        );
+      }
+      if (!isUvpRequest && !isChairman) {
+        throw new AccountRequestServiceError(
+          "Only the President's Office Chairman can decide Peace Forum and staff account requests.",
+          403,
+        );
+      }
+    }
   }
 }
 
@@ -350,9 +397,17 @@ export async function listRequestsForActor(
   actorId: string,
   canApprove: boolean,
   input: z.infer<typeof accountRequestListSchema>,
+  approverScope?: ApproverScope,
 ) {
+  const resolvedScope =
+    approverScope !== undefined
+      ? approverScope
+      : canApprove
+        ? (await resolveAccountRequestActor(actorId)).approverScope
+        : null;
   return listAccountRequests({
     ...(canApprove ? {} : { requesterId: actorId }),
+    ...(resolvedScope ? { approverScope: resolvedScope, requesterId: actorId } : {}),
     ...(input.status ? { status: input.status } : {}),
   });
 }
@@ -361,9 +416,30 @@ export async function getRequestForActor(
   requestId: string,
   actorId: string,
   canApprove: boolean,
+  approverScope?: ApproverScope,
 ) {
   const request = await getAccountRequest(requestId);
-  if (!request || (!canApprove && request.requester.id !== actorId)) {
+  if (!request) {
+    throw new AccountRequestServiceError("Account request not found.", 404);
+  }
+  if (!canApprove) {
+    if (request.requester.id !== actorId) {
+      throw new AccountRequestServiceError("Account request not found.", 404);
+    }
+    return request;
+  }
+  const resolvedScope =
+    approverScope !== undefined
+      ? approverScope
+      : (await resolveAccountRequestActor(actorId)).approverScope;
+  const isUvp = request.role.name === "University Vice President";
+  const inScope =
+    resolvedScope === "UNIVERSITY_VICE_PRESIDENT"
+      ? isUvp || request.requester.id === actorId
+      : resolvedScope === "PEACE_FORUM"
+        ? !isUvp || request.requester.id === actorId
+        : request.requester.id === actorId;
+  if (!inScope) {
     throw new AccountRequestServiceError("Account request not found.", 404);
   }
   return request;
@@ -375,9 +451,10 @@ export async function decideRequest(
   _canApprove: boolean,
   input: z.infer<typeof accountRequestDecisionSchema>,
 ) {
-  // President's Office Chairman is the SOLE authorizer. Verify actor identity +
-  // role on the backend; never trust a passed canApprove flag or rely on UI.
-  await requireChairmanAuthorizer(actorId);
+  // Split authority enforcement: University President decides University Vice
+  // President requests; President's Office Chairman decides Peace Forum and
+  // non-UVP requests. Never trust caller-supplied canApprove flags.
+  await requireAccountApprover(actorId, requestId);
   return decideAccountRequest(requestId, actorId, input.decision, input.reason);
 }
 

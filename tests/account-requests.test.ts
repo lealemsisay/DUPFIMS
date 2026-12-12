@@ -56,7 +56,7 @@ function requestInput(overrides: {
 
 async function submitAs(
   requesterId: string,
-  requesterRole: "Peace Forum President" | "System Administrator" | "President's Office Chairman",
+  requesterRole: "Peace Forum President" | "System Administrator",
   input: ReturnType<typeof requestInput>,
   roleName: string,
 ) {
@@ -193,9 +193,9 @@ test("unauthorized creators and forged role names are rejected", async () => {
     (error: unknown) =>
       error instanceof AccountRequestServiceError && error.status === 403,
   );
-  // Secretary may only create Peace Forum Vice President requests, never President's Representative.
+  // Secretary cannot create any account requests.
   await assert.rejects(
-    () => submitAccountRequest(secretaryId, "Secretary", withRole),
+    () => submitAccountRequest(secretaryId, "Secretary" as never, withRole),
     (error: unknown) =>
       error instanceof AccountRequestServiceError && error.status === 403,
   );
@@ -276,8 +276,6 @@ test("the President's Office Chairman approves an account request and the accoun
     select: { recipientId: true },
   });
   const expectedRecipients = [
-    universityPresidentId,
-    ...universityVicePresidentIds,
     chairmanId,
     presidentId,
   ].sort();
@@ -399,7 +397,7 @@ test("the President's Office Chairman rejects another account request and the pe
     await prisma.notification.count({
       where: { title: "Account request approved" },
     }),
-    1 + universityVicePresidentIds.length + 1 + 1,
+    2,
     "rejecting a request must not send approval notifications",
   );
 });
@@ -430,7 +428,7 @@ test("the Secretary cannot approve account requests", async () => {
   );
 });
 
-test("University leadership and office staff cannot approve ordinary account requests", async () => {
+test("University President approves UVP requests only, University VPs & office staff cannot request or approve", async () => {
   officeStaffId = (
     await provisionLeadershipUser({
       fullName: "President's Office Staff",
@@ -441,7 +439,7 @@ test("University leadership and office staff cannot approve ordinary account req
   ).id;
 
   for (const username of [
-    "upresident",
+    "officestaff",
     ...universityVicePresidentIds.map((_, index) => `universityvp${index + 1}`),
   ]) {
     const roles = await actorRolesFor(username);
@@ -453,10 +451,23 @@ test("University leadership and office staff cannot approve ordinary account req
     );
   }
 
-  const staffActor = getAccountRequestActor(await actorRolesFor("officestaff"));
-  assert.equal(staffActor.canRequest, true);
-  assert.equal(staffActor.canApprove, false);
-  assert.deepEqual([...staffActor.allowedTargetRoles], ["Peace Forum Vice President"]);
+  const upActor = getAccountRequestActor(await actorRolesFor("upresident"));
+  assert.equal(upActor.canApprove, true);
+  assert.equal(upActor.canRequest, false);
+
+  const pendingPf = await prisma.userAccountRequest.findFirstOrThrow({
+    where: { username: "sapending" },
+    select: { id: true },
+  });
+  await assert.rejects(
+    () =>
+      decideRequest(pendingPf.id, universityPresidentId, true, {
+        decision: "APPROVED",
+        reason: "University President cannot approve PF accounts",
+      }),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
 
   await assert.rejects(
     () =>
@@ -555,7 +566,7 @@ test("a returned request can be corrected and resubmitted", async () => {
     await prisma.notification.count({
       where: { title: "Account request approved" },
     }),
-    1 + universityVicePresidentIds.length + 1 + 1,
+    2,
     "resubmitting a returned request must not send approval notifications",
   );
 });
@@ -624,40 +635,52 @@ test("failed notification outbox entries retry when due", async () => {
   );
 });
 
-test("Secretary and President's Office Staff can request Peace Forum Vice President only and authorization history is immutable", async () => {
+test("Secretary and President's Office Staff are denied request creation and authorization history is immutable", async () => {
   const pfVpRoleId = await roleIdByName("Peace Forum Vice President");
-  const secReq = await submitAccountRequest(secretaryId, "Secretary" as never, {
-    fullName: "Secretary PF VP",
-    username: "sec.vp.req",
-    email: "sec.vp.req@test.local",
-    phoneNumber: null,
-    password: "Secret99",
-    roleId: pfVpRoleId,
-    campusId: null,
-    organizationalUnitId: null,
-    mustChangePassword: true,
-  });
-  assert.equal(secReq.status, "PENDING_APPROVAL");
-
-  const staffReq = await submitAccountRequest(
-    officeStaffId,
-    "President's Office Staff" as never,
-    {
-      fullName: "PO Staff PF VP",
-      username: "staff.vp.req",
-      email: "staff.vp.req@test.local",
-      phoneNumber: null,
-      password: "Secret99",
-      roleId: pfVpRoleId,
-      campusId: null,
-      organizationalUnitId: null,
-      mustChangePassword: true,
-    },
+  await assert.rejects(
+    () =>
+      submitAccountRequest(secretaryId, "Secretary" as never, {
+        fullName: "Secretary PF VP",
+        username: "sec.vp.req",
+        email: "sec.vp.req@test.local",
+        phoneNumber: null,
+        password: "Secret99",
+        roleId: pfVpRoleId,
+        campusId: null,
+        organizationalUnitId: null,
+        mustChangePassword: true,
+      }),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
   );
-  assert.equal(staffReq.status, "PENDING_APPROVAL");
 
+  await assert.rejects(
+    () =>
+      submitAccountRequest(
+        officeStaffId,
+        "President's Office Staff" as never,
+        {
+          fullName: "PO Staff PF VP",
+          username: "staff.vp.req",
+          email: "staff.vp.req@test.local",
+          phoneNumber: null,
+          password: "Secret99",
+          roleId: pfVpRoleId,
+          campusId: null,
+          organizationalUnitId: null,
+          mustChangePassword: true,
+        },
+      ),
+    (error: unknown) =>
+      error instanceof AccountRequestServiceError && error.status === 403,
+  );
+
+  const pfReq = await prisma.userAccountRequest.findFirstOrThrow({
+    where: { username: "requestedrep" },
+    select: { id: true },
+  });
   const decision = await prisma.accountRequestDecision.findFirstOrThrow({
-    where: { requestId: staffReq.id },
+    where: { requestId: pfReq.id },
     select: { id: true, previousStatus: true, newStatus: true },
   });
   assert.equal(decision.previousStatus, null);

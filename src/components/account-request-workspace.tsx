@@ -116,7 +116,9 @@ function requestStatus(status: RequestRecord["status"]) {
 function accountStatusSummary(request: RequestRecord) {
   const accountStatus = request.approvedUser?.status;
   if (request.status === "PENDING_APPROVAL") {
-    return "Pending President's Office Chairman authorization — cannot sign in until approved.";
+    return request.role.name === "University Vice President"
+      ? "Pending University President authorization — cannot sign in until approved."
+      : "Pending President's Office Chairman authorization — cannot sign in until approved.";
   }
   if (request.status === "RETURNED_FOR_CORRECTION") {
     return `${request.decisionReason ?? "Returned for correction."} (Account remains pending authorization.)`;
@@ -274,8 +276,8 @@ export function AccountRequestWorkspace() {
       setFormOpen(false);
       setNotice(
         editingRequest
-          ? "The corrected account request was resubmitted for President's Office Chairman authorization."
-          : "Account request submitted. The account remains pending until authorized by the President's Office Chairman.",
+          ? "The corrected account request was resubmitted for approval."
+          : "Account request submitted. The account remains pending until approved by the authorized approver.",
       );
       await load();
     } catch (cause) {
@@ -291,8 +293,10 @@ export function AccountRequestWorkspace() {
         <div>
           <h1 id="account-requests-title">Account Requests</h1>
           <p>
-            Submit pending account requests for President&apos;s Office Chairman
-            authorization and track decisions.
+            Submit pending account requests for authorization and track approval
+            decisions. Peace Forum accounts are approved by the President&apos;s
+            Office Chairman; University Vice President accounts are approved by the
+            University President.
           </p>
         </div>
         <button className="user-primary-button" type="button" onClick={startCreate}>
@@ -483,7 +487,8 @@ export function AccountRequestWorkspace() {
             </header>
             <form className="user-form" onSubmit={submit}>
               <p className="user-dialog-copy">
-                Pending accounts cannot sign in or receive roles until authorized by the President&apos;s Office Chairman.
+                Pending accounts cannot sign in or receive roles until approved by
+                the authorized approver.
               </p>
               <div className="user-form-grid">
                 <label>Full name<input required minLength={2} maxLength={160} value={form.fullName} onChange={(event) => setField("fullName", event.target.value)} autoComplete="name" /></label>
@@ -504,7 +509,7 @@ export function AccountRequestWorkspace() {
                 {requiresPosition ? (
                   <label>
                     University Vice President position
-                    <span className="user-required-note">Required · assigned upon Chairman authorization</span>
+                    <span className="user-required-note">Required · approved by the University President</span>
                     <select required value={form.positionId} onChange={(event) => setField("positionId", event.target.value)}>
                       <option value="">Select a position</option>
                       {options?.positions?.map((position) => (

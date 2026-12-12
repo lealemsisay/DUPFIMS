@@ -13,8 +13,10 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { ClickableProfileAvatar } from "./profile-image-preview";
 
 type Person = {
   id: string;
@@ -193,6 +195,8 @@ function readFileAsBase64(file: File): Promise<AttachmentDraft> {
 }
 
 export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) {
+  const searchParams = useSearchParams();
+  const requestedConversationId = searchParams.get("conversationId");
   const [list, setList] = useState<ConversationList | null>(null);
   const [thread, setThread] = useState<ConversationThread | null>(null);
   const [loadingList, setLoadingList] = useState(true);
@@ -270,6 +274,13 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     const timer = window.setTimeout(() => void loadConversations(), 0);
     return () => window.clearTimeout(timer);
   }, [loadConversations]);
+
+  useEffect(() => {
+    if (!requestedConversationId) return;
+    if (thread?.id === requestedConversationId) return;
+    const timer = window.setTimeout(() => void loadThread(requestedConversationId), 0);
+    return () => window.clearTimeout(timer);
+  }, [requestedConversationId, thread?.id, loadThread]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -608,17 +619,37 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                   (participant) => participant.userId !== currentUserId,
                 );
                 return (
-                  <button
+                  <div
                     key={conversation.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`messaging-conversation${
                       thread?.id === conversation.id ? " is-active" : ""
                     }`}
                     onClick={() => void loadThread(conversation.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        void loadThread(conversation.id);
+                      }
+                    }}
                   >
-                    <span className="messaging-avatar" aria-hidden="true">
+                    <span
+                      className="messaging-avatar"
+                      onClick={(event) => {
+                        if (other?.hasPhoto) event.stopPropagation();
+                      }}
+                    >
                       {conversation.type === "GROUP" ? (
-                        <Users size={18} />
+                        <Users size={18} aria-hidden="true" />
+                      ) : other?.hasPhoto ? (
+                        <ClickableProfileAvatar
+                          src={`/api/messaging/participants/${other.userId}/photo`}
+                          name={other.fullName}
+                          subtitle={other.roles.join(", ")}
+                          size={38}
+                          fallbackText={initials(other.fullName)}
+                        />
                       ) : (
                         initials(other?.fullName ?? conversation.displayName)
                       )}
@@ -651,7 +682,7 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                         ) : null}
                       </span>
                     </span>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -670,17 +701,34 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                 >
                   <ArrowLeft size={18} />
                 </button>
-                <span className="messaging-avatar" aria-hidden="true">
-                  {thread.type === "GROUP" ? (
-                    <Users size={18} />
-                  ) : (
-                    initials(
-                      thread.participants.find(
-                        (participant) => participant.userId !== currentUserId,
-                      )?.fullName ?? thread.displayName,
-                    )
-                  )}
-                </span>
+                {(() => {
+                  const other =
+                    thread.type === "DIRECT"
+                      ? thread.participants.find(
+                          (participant) => participant.userId !== currentUserId,
+                        )
+                      : undefined;
+                  if (thread.type === "DIRECT" && other?.hasPhoto) {
+                    return (
+                      <ClickableProfileAvatar
+                        src={`/api/messaging/participants/${other.userId}/photo`}
+                        name={other.fullName}
+                        subtitle={other.roles.join(", ")}
+                        size={38}
+                        fallbackText={initials(other.fullName)}
+                      />
+                    );
+                  }
+                  return (
+                    <span className="messaging-avatar" aria-hidden="true">
+                      {thread.type === "GROUP" ? (
+                        <Users size={18} />
+                      ) : (
+                        initials(other?.fullName ?? thread.displayName)
+                      )}
+                    </span>
+                  );
+                })()}
                 <div className="messaging-thread-title">
                   <strong>{thread.displayName}</strong>
                   <span>
@@ -981,9 +1029,19 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
                         checked={selectedRecipients.includes(recipient.id)}
                         onChange={() => toggleRecipient(recipient.id)}
                       />
-                      <span className="messaging-avatar" aria-hidden="true">
-                        {initials(recipient.fullName)}
-                      </span>
+                      {recipient.hasPhoto ? (
+                        <ClickableProfileAvatar
+                          src={`/api/messaging/participants/${recipient.id}/photo`}
+                          name={recipient.fullName}
+                          subtitle={recipient.roles.join(", ")}
+                          size={34}
+                          fallbackText={initials(recipient.fullName)}
+                        />
+                      ) : (
+                        <span className="messaging-avatar" aria-hidden="true">
+                          {initials(recipient.fullName)}
+                        </span>
+                      )}
                       <span>
                         <strong>{recipient.fullName}</strong>
                         <span className="user-table-secondary">

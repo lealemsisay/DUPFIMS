@@ -136,7 +136,7 @@ export function CampusManagement() {
       <div className="dashboard-welcome user-management-heading">
         <div>
           <h1 id="campuses-title">Campus Management</h1>
-          <p>Manage campus identifiers and status. Deactivation retains historical records.</p>
+          <p>Create, view, edit, and activate or deactivate campuses under University President governance. Historical records remain preserved and campus deletion is prohibited.</p>
         </div>
         <button className="user-primary-button" type="button" onClick={openCreate}>
           <Plus size={16} aria-hidden="true" />

@@ -4,7 +4,9 @@ import {
   Bell,
   Building2,
   ChartNoAxesCombined,
+  ChevronDown,
   ClipboardList,
+  Expand,
   Gauge,
   LogOut,
   Mail,
@@ -19,13 +21,17 @@ import {
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { canAccessDashboardRoute } from "@/lib/module-access";
+import {
+  ProfileImagePreviewProvider,
+  useProfileImagePreview,
+} from "./profile-image-preview";
 
 const navigation = [
   { label: "Dashboard", href: "/dashboard", icon: Gauge, group: 1 },
-  { label: "Student Management", href: "/dashboard/students", icon: UsersRound, group: 1 },
+  { label: "Peace Forum Members", href: "/dashboard/students", icon: UsersRound, group: 1 },
   {
     label: "Disciplinary Cases",
     href: "/dashboard/cases",
@@ -49,7 +55,7 @@ const navigation = [
   { label: "User Management", href: "/dashboard/users", icon: UserRound, group: 3 },
   { label: "Campus Management", href: "/dashboard/campuses", icon: Building2, group: 3 },
   // Account Requests: available to authorized creators (users:request).
-  // Account Approvals: strictly President's Office Chairman (users:approve).
+  // Account Approvals: split between President's Office Chairman and University President.
   { label: "Account Requests", href: "/dashboard/account-requests", icon: UserRound, group: 3 },
   { label: "Account Approvals", href: "/dashboard/account-approvals", icon: ShieldCheck, group: 3 },
   { label: "University Settings", href: "/dashboard/settings", icon: Settings, group: 3 },
@@ -61,6 +67,16 @@ function routeFromHref(href: string) {
   return href === "/dashboard" ? "dashboard" : href.replace(/^\/dashboard\//, "");
 }
 
+type UnreadMessageItem = {
+  id: string;
+  conversationId: string;
+  conversationName: string;
+  senderName: string;
+  preview: string;
+  createdAt: string;
+  unreadCount: number;
+};
+
 type DashboardShellProps = {
   children: ReactNode;
   userName: string;
@@ -69,7 +85,20 @@ type DashboardShellProps = {
   photoUrl?: string | null;
 };
 
-export function DashboardShell({
+function formatMessageTime(iso: string) {
+  const date = new Date(iso);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  }
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function DashboardShellContent({
   children,
   userName,
   userEmail,
@@ -83,11 +112,18 @@ export function DashboardShell({
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState<number | string>(0);
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  const [unreadMessageItems, setUnreadMessageItems] = useState<UnreadMessageItem[]>([]);
+  const [messagePanelOpen, setMessagePanelOpen] = useState(false);
   const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
   const pathname = usePathname();
   const router = useRouter();
-  const navScrollRef = useRef<HTMLElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const activePhotoUrl = photoUrl && photoUrl !== failedPhotoUrl ? photoUrl : null;
+  const { openPreview } = useProfileImagePreview();
+
+  const canReadNotifications = permissions.includes("notifications:read");
+  const canReadMessages = permissions.includes("messages:read");
 
   const visibleNavigation = navigation.filter(({ href }) =>
     canAccessDashboardRoute(routeFromHref(href), permissions),
@@ -111,7 +147,7 @@ export function DashboardShell({
   }, []);
 
   useEffect(() => {
-    const element = navScrollRef.current;
+    const element = sidebarRef.current;
     if (!element) return;
     const restoreScroll = () => {
       const saved = Number.parseInt(
@@ -132,7 +168,7 @@ export function DashboardShell({
   }, []);
 
   useEffect(() => {
-    const element = navScrollRef.current;
+    const element = sidebarRef.current;
     if (!element) return;
     const frame = requestAnimationFrame(() => {
       const saved = Number.parseInt(
@@ -161,25 +197,51 @@ export function DashboardShell({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [mobileMenuOpen]);
 
-  useEffect(() => {
-    async function loadUnreadCount() {
+  const loadUnreadCounters = useCallback(async () => {
+    if (canReadNotifications) {
       try {
         const result = await fetch("/api/notifications", {
           cache: "no-store",
         });
         if (result.ok) {
           const data = await result.json();
-          const unread = data.notifications.filter(
-            (n: { readAt: string | null }) => !n.readAt,
-          ).length;
+          const unread = Array.isArray(data.notifications)
+            ? data.notifications.filter((n: { readAt: string | null }) => !n.readAt).length
+            : 0;
           setUnreadNotificationCount(unread > 9 ? "9+" : unread);
         }
       } catch {
         setUnreadNotificationCount(0);
       }
     }
-    loadUnreadCount();
-  }, []);
+
+    if (canReadMessages) {
+      try {
+        const result = await fetch("/api/messaging/unread-summary", {
+          cache: "no-store",
+        });
+        if (result.ok) {
+          const data = (await result.json()) as {
+            unreadTotal?: number;
+            items?: UnreadMessageItem[];
+          };
+          setUnreadMessageCount(data.unreadTotal ?? 0);
+          setUnreadMessageItems(Array.isArray(data.items) ? data.items : []);
+        }
+      } catch {
+        setUnreadMessageCount(0);
+      }
+    }
+  }, [canReadNotifications, canReadMessages]);
+
+  useEffect(() => {
+    const initial = window.setTimeout(() => void loadUnreadCounters(), 0);
+    const interval = window.setInterval(() => void loadUnreadCounters(), 20000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+    };
+  }, [loadUnreadCounters, pathname]);
 
   async function handleSignOut() {
     setSignOutError(undefined);
@@ -197,6 +259,22 @@ export function DashboardShell({
     } finally {
       setIsSigningOut(false);
     }
+  }
+
+  function openSelfPreview() {
+    if (!activePhotoUrl) return;
+    openPreview({
+      src: activePhotoUrl,
+      alt: `${userName} profile photo`,
+      title: userName,
+      subtitle: userEmail,
+    });
+  }
+
+  function openMessageNotification(conversationId: string) {
+    setMessagePanelOpen(false);
+    setMobileMenuOpen(false);
+    router.push(`/dashboard/messages?conversationId=${encodeURIComponent(conversationId)}`);
   }
 
   return (
@@ -261,7 +339,7 @@ export function DashboardShell({
           </div>
 
           <nav
-            ref={navScrollRef}
+            ref={sidebarRef}
             className="dashboard-nav"
             aria-label="Main navigation"
           >
@@ -275,6 +353,124 @@ export function DashboardShell({
                 href === "/dashboard/audit-logs" && !permissions.includes("audit:read")
                   ? "My Audit History"
                   : label;
+
+              if (href === "/dashboard/messages") {
+                return (
+                  <div className="dashboard-nav-entry" key={label}>
+                    {showDivider ? (
+                      <span className="sidebar-nav-divider" aria-hidden="true" />
+                    ) : null}
+                    <div className="dashboard-nav-link-row">
+                      {!sidebarCollapsed ? (
+                        <>
+                          <button
+                            type="button"
+                            className="sidebar-message-panel-trigger"
+                            aria-label="Open message notifications"
+                            aria-expanded={messagePanelOpen}
+                            title="Message notifications"
+                            onClick={() => {
+                              setMessagePanelOpen((open) => !open);
+                              void loadUnreadCounters();
+                            }}
+                          >
+                            <Mail aria-hidden="true" size={16} />
+                          </button>
+                          <Link
+                            className={`dashboard-nav-link${isActive ? " is-active" : ""}`}
+                            href={href}
+                            scroll={false}
+                            aria-current={isActive ? "page" : undefined}
+                            onClick={() => setMobileMenuOpen(false)}
+                          >
+                            <span>{displayLabel}</span>
+                            {unreadMessageCount > 0 ? (
+                              <span
+                                className="sidebar-message-badge"
+                                aria-label={`${unreadMessageCount} unread messages`}
+                              >
+                                {unreadMessageCount > 99 ? "99+" : unreadMessageCount}
+                              </span>
+                            ) : null}
+                          </Link>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`dashboard-nav-link${isActive ? " is-active" : ""}`}
+                          aria-label={`${displayLabel}${unreadMessageCount > 0 ? ` (${unreadMessageCount} unread)` : ""}`}
+                          aria-expanded={messagePanelOpen}
+                          title={`${displayLabel}${unreadMessageCount > 0 ? ` (${unreadMessageCount} unread)` : ""}`}
+                          onClick={() => {
+                            setSidebarCollapsed(false);
+                            setMessagePanelOpen(true);
+                            void loadUnreadCounters();
+                          }}
+                        >
+                          <Mail className="dashboard-nav-icon" aria-hidden="true" size={17} />
+                        </button>
+                      )}
+                    </div>
+
+                    {messagePanelOpen && !sidebarCollapsed ? (
+                      <div
+                        className="sidebar-message-panel"
+                        role="region"
+                        aria-label="Unread message notifications"
+                      >
+                        <div className="sidebar-message-panel-header">
+                          <strong>
+                            Message Notifications ({unreadMessageCount})
+                          </strong>
+                          <button
+                            type="button"
+                            className="sidebar-message-panel-close"
+                            onClick={() => setMessagePanelOpen(false)}
+                            aria-label="Close message notification panel"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                        {unreadMessageItems.length === 0 ? (
+                          <p className="sidebar-message-empty">No unread messages.</p>
+                        ) : (
+                          <div className="sidebar-message-list">
+                            {unreadMessageItems.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="sidebar-message-item"
+                                onClick={() => openMessageNotification(item.conversationId)}
+                              >
+                                <div className="sidebar-message-item-top">
+                                  <strong>{item.senderName}</strong>
+                                  <time dateTime={item.createdAt}>
+                                    {formatMessageTime(item.createdAt)}
+                                  </time>
+                                </div>
+                                <span className="sidebar-message-item-preview">
+                                  {item.preview}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <Link
+                          className="sidebar-message-panel-footer"
+                          href="/dashboard/messages"
+                          onClick={() => {
+                            setMessagePanelOpen(false);
+                            setMobileMenuOpen(false);
+                          }}
+                        >
+                          Open Messages
+                        </Link>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              }
+
               return (
                 <div className="dashboard-nav-entry" key={label}>
                   {showDivider ? (
@@ -302,31 +498,38 @@ export function DashboardShell({
 
           <div className="sidebar-footer">
             <div className="sidebar-footer-row">
-              <Link
-                className="sidebar-footer-user"
-                href="/dashboard/profile"
-                onClick={() => setMobileMenuOpen(false)}
-                title={sidebarCollapsed ? `${userName} (${userEmail})` : undefined}
-              >
+              {activePhotoUrl ? (
+                <button
+                  type="button"
+                  className="sidebar-footer-avatar sidebar-footer-avatar-btn"
+                  onClick={openSelfPreview}
+                  aria-label={`View larger profile photo for ${userName}`}
+                  title="Click to enlarge profile photo"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element -- authenticated actor profile photo stream */}
+                  <img
+                    src={activePhotoUrl}
+                    alt={`${userName} profile photo`}
+                    onError={() => setFailedPhotoUrl(activePhotoUrl)}
+                  />
+                </button>
+              ) : (
                 <span className="sidebar-footer-avatar" aria-hidden="true">
-                  {activePhotoUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- authenticated actor profile photo stream
-                    <img
-                      src={activePhotoUrl}
-                      alt=""
-                      onError={() => setFailedPhotoUrl(activePhotoUrl)}
-                    />
-                  ) : (
-                    <UserRound size={16} />
-                  )}
+                  <UserRound size={16} />
                 </span>
-                {sidebarCollapsed ? null : (
+              )}
+              {sidebarCollapsed ? null : (
+                <Link
+                  className="sidebar-footer-user"
+                  href="/dashboard/profile"
+                  onClick={() => setMobileMenuOpen(false)}
+                >
                   <span className="sidebar-footer-meta">
                     <strong>{userName}</strong>
                     <span>{userEmail}</span>
                   </span>
-                )}
-              </Link>
+                </Link>
+              )}
               {sidebarCollapsed ? null : (
                 <button
                   type="button"
@@ -347,7 +550,7 @@ export function DashboardShell({
           <header className="dashboard-header">
             <div className="dashboard-header-left">
               <button
-                className="sidebar-menu-button mobile-only-menu-button"
+                className="sidebar-menu-button"
                 type="button"
                 onClick={toggleNavigation}
                 aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"}
@@ -365,7 +568,7 @@ export function DashboardShell({
             </div>
 
             <div className="dashboard-user">
-              {permissions.includes("notifications:read") ? (
+              {canReadNotifications ? (
                 <Link
                   className="notification-link"
                   href="/dashboard/notifications"
@@ -381,10 +584,19 @@ export function DashboardShell({
                 <button
                   className="user-avatar"
                   type="button"
-                  onClick={() => setProfileMenuOpen((open) => !open)}
-                  aria-label="Open my profile menu"
-                  aria-haspopup="menu"
-                  aria-expanded={profileMenuOpen}
+                  onClick={() => {
+                    if (activePhotoUrl) {
+                      openSelfPreview();
+                    } else {
+                      setProfileMenuOpen((open) => !open);
+                    }
+                  }}
+                  aria-label={
+                    activePhotoUrl
+                      ? `View larger profile photo for ${userName}`
+                      : "Open my profile menu"
+                  }
+                  title={activePhotoUrl ? "Click to enlarge profile photo" : "Account menu"}
                 >
                   {activePhotoUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element -- authenticated actor profile photo stream
@@ -397,10 +609,49 @@ export function DashboardShell({
                     <UserRound aria-hidden="true" size={19} />
                   )}
                 </button>
+                <button
+                  type="button"
+                  className="user-details"
+                  style={{
+                    background: "transparent",
+                    border: 0,
+                    color: "inherit",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "2px 4px",
+                  }}
+                  onClick={() => setProfileMenuOpen((open) => !open)}
+                  aria-label="Open account menu"
+                  aria-haspopup="menu"
+                  aria-expanded={profileMenuOpen}
+                >
+                  <span style={{ display: "grid", gap: 2 }}>
+                    <strong>{userName}</strong>
+                    <span>{userEmail}</span>
+                  </span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
                 {profileMenuOpen ? (
                   <div className="profile-menu" role="menu">
                     <span className="profile-menu-name">{userName}</span>
                     <span className="profile-menu-email">{userEmail}</span>
+                    {activePhotoUrl ? (
+                      <button
+                        className="profile-menu-item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          openSelfPreview();
+                        }}
+                      >
+                        <Expand aria-hidden="true" size={15} />
+                        View larger photo
+                      </button>
+                    ) : null}
                     <Link
                       className="profile-menu-item"
                       href="/dashboard/profile"
@@ -426,10 +677,6 @@ export function DashboardShell({
                   </div>
                 ) : null}
               </div>
-              <span className="user-details">
-                <strong>{userName}</strong>
-                <span>{userEmail}</span>
-              </span>
             </div>
           </header>
 
@@ -443,5 +690,13 @@ export function DashboardShell({
         </div>
       </div>
     </div>
+  );
+}
+
+export function DashboardShell(props: DashboardShellProps) {
+  return (
+    <ProfileImagePreviewProvider>
+      <DashboardShellContent {...props} />
+    </ProfileImagePreviewProvider>
   );
 }

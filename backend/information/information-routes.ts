@@ -4,6 +4,8 @@ import { ZodError } from "zod";
 import { InformationModuleError } from "./information-errors";
 import {
   createSubmission,
+  distributeSubmission,
+  forwardSubmission,
   getOptions,
   getSubmission,
   listSubmissions,
@@ -12,6 +14,8 @@ import {
 } from "./information-service";
 import {
   createInformationSchema,
+  distributeInformationSchema,
+  forwardInformationSchema,
   informationQuerySchema,
   reviewInformationSchema,
   updateInformationSchema,
@@ -128,6 +132,36 @@ export function createInformationRouter({
       const input = reviewInformationSchema.parse(request.body);
       response.json(
         await reviewSubmission(
+          request.authenticatedUser!.id,
+          paramValue(request.params.submissionId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/:submissionId/forward",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = forwardInformationSchema.parse(request.body ?? {});
+      response.json(
+        await forwardSubmission(
+          request.authenticatedUser!.id,
+          paramValue(request.params.submissionId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/:submissionId/distribute",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = distributeInformationSchema.parse(request.body);
+      response.json(
+        await distributeSubmission(
           request.authenticatedUser!.id,
           paramValue(request.params.submissionId),
           input,

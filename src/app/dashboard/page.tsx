@@ -27,7 +27,7 @@ function formatActivity(action: string, entityType: string) {
 }
 
 const quickModules = [
-  { route: "students", label: "Student Management", href: "/dashboard/students", icon: UsersRound, tone: "green" },
+  { route: "students", label: "Peace Forum Members", href: "/dashboard/students", icon: UsersRound, tone: "green" },
   { route: "cases", label: "Disciplinary Cases", href: "/dashboard/cases", icon: ShieldAlert, tone: "blue" },
   { route: "information", label: "Information Flow", href: "/dashboard/information", icon: ClipboardList, tone: "green-dark" },
   { route: "reports", label: "Reports and Analytics", href: "/dashboard/reports", icon: ChartNoAxesCombined, tone: "green-light" },
@@ -94,7 +94,13 @@ export default async function DashboardPage() {
         ratio: system.totalUsers > 0 ? Math.round((system.suspendedUsers / system.totalUsers) * 100) : 0,
         href: "/dashboard/users",
       },
-      { label: "Total campuses", value: system.totalCampuses, icon: Building2, ratio: 100, href: "/dashboard/campuses" },
+      {
+        label: "Total campuses",
+        value: system.totalCampuses,
+        icon: Building2,
+        ratio: 100,
+        href: canAccessDashboardRoute("campuses", permissions) ? "/dashboard/campuses" : null,
+      },
     ];
 
     return (
@@ -103,7 +109,7 @@ export default async function DashboardPage() {
           <div className="dashboard-hero-top">
             <div className="dashboard-hero-copy">
               <h1>System Administrator Dashboard</h1>
-              <p>Technical account and campus administration.</p>
+              <p>Technical account and system administration.</p>
               <span className="dashboard-hero-meta">
                 <Database aria-hidden="true" size={14} />
                 Database {system.databaseConnected ? "connected" : "unavailable"}
@@ -113,9 +119,11 @@ export default async function DashboardPage() {
               <Link className="dashboard-hero-action" href="/dashboard/users">
                 User Management
               </Link>
-              <Link className="dashboard-hero-action" href="/dashboard/campuses">
-                Campus Management
-              </Link>
+              {canAccessDashboardRoute("campuses", permissions) ? (
+                <Link className="dashboard-hero-action" href="/dashboard/campuses">
+                  Campus Management
+                </Link>
+              ) : null}
             </div>
           </div>
 
@@ -135,24 +143,35 @@ export default async function DashboardPage() {
         </section>
 
         <section className="metric-grid metric-grid-4" aria-label="System administration overview">
-          {systemCards.map(({ label, value, icon: Icon, ratio, href }, index) => (
-            <Link className="metric-card metric-card-link" href={href} key={label}>
-              <div className="metric-card-top">
-                <span className={`metric-card-icon${index % 2 === 1 ? " is-blue" : ""}`}>
-                  <Icon aria-hidden="true" size={18} />
-                </span>
-                <span className="metric-share-label">{ratio}%</span>
+          {systemCards.map(({ label, value, icon: Icon, ratio, href }, index) => {
+            const cardInner = (
+              <>
+                <div className="metric-card-top">
+                  <span className={`metric-card-icon${index % 2 === 1 ? " is-blue" : ""}`}>
+                    <Icon aria-hidden="true" size={18} />
+                  </span>
+                  <span className="metric-share-label">{ratio}%</span>
+                </div>
+                <strong className="metric-value">{value.toLocaleString()}</strong>
+                <span className="metric-label">{label}</span>
+                <div className="metric-progress-track" aria-hidden="true">
+                  <div
+                    className={`metric-progress-fill${index % 2 === 1 ? " is-blue" : ""}`}
+                    style={{ width: `${Math.max(4, Math.min(100, ratio))}%` }}
+                  />
+                </div>
+              </>
+            );
+            return href ? (
+              <Link className="metric-card metric-card-link" href={href} key={label}>
+                {cardInner}
+              </Link>
+            ) : (
+              <div className="metric-card" key={label}>
+                {cardInner}
               </div>
-              <strong className="metric-value">{value.toLocaleString()}</strong>
-              <span className="metric-label">{label}</span>
-              <div className="metric-progress-track" aria-hidden="true">
-                <div
-                  className={`metric-progress-fill${index % 2 === 1 ? " is-blue" : ""}`}
-                  style={{ width: `${Math.max(4, Math.min(100, ratio))}%` }}
-                />
-              </div>
-            </Link>
-          ))}
+            );
+          })}
         </section>
 
         <div className="dashboard-split-lower">
@@ -453,9 +472,11 @@ export default async function DashboardPage() {
                 No campus access is assigned to this account yet. Contact a
                 system administrator to request an assignment.
               </p>
-              <Link className="module-action-link" href="/dashboard/campuses">
-                Open campus management
-              </Link>
+              {canAccessDashboardRoute("campuses", permissions) ? (
+                <Link className="module-action-link" href="/dashboard/campuses">
+                  Open campus management
+                </Link>
+              ) : null}
             </div>
           ) : (
             <div className="campus-bars-list">
@@ -465,12 +486,8 @@ export default async function DashboardPage() {
                   campus.students === null
                     ? 0
                     : Math.max(count > 0 ? 12 : 4, Math.round((count / maxCampusStudents) * 100));
-                return (
-                  <Link
-                    className="campus-bar-item"
-                    href={`/dashboard/campuses?campus=${encodeURIComponent(campus.id)}`}
-                    key={campus.id}
-                  >
+                const barContent = (
+                  <>
                     <div className="campus-bar-header">
                       <span>
                         <strong>{campus.name}</strong> · {campus.code}
@@ -487,7 +504,20 @@ export default async function DashboardPage() {
                         style={{ width: `${widthPercent}%` }}
                       />
                     </div>
+                  </>
+                );
+                return canAccessDashboardRoute("campuses", permissions) ? (
+                  <Link
+                    className="campus-bar-item"
+                    href={`/dashboard/campuses?campus=${encodeURIComponent(campus.id)}`}
+                    key={campus.id}
+                  >
+                    {barContent}
                   </Link>
+                ) : (
+                  <div className="campus-bar-item" key={campus.id}>
+                    {barContent}
+                  </div>
                 );
               })}
             </div>

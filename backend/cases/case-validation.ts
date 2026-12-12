@@ -96,7 +96,12 @@ export const studentLookupSchema = z.object({
   query: requiredText(120),
 });
 
+export const forwardCaseSchema = z.object({
+  reason: requiredText(1000),
+});
+
 export type CreateCaseInput = z.infer<typeof createCaseSchema>;
 export type UpdateCaseInput = z.infer<typeof updateCaseSchema>;
 export type CaseQuery = z.infer<typeof caseQuerySchema>;
 export type EvidenceFileInput = z.infer<typeof evidenceFileSchema>;
+export type ForwardCaseInput = z.infer<typeof forwardCaseSchema>;

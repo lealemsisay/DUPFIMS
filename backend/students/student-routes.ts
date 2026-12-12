@@ -7,8 +7,10 @@ import {
   createStudent,
   exportHeaders,
   exportStudents,
+  getPeaceForumMemberPhoto,
   getStudent,
   importStudents,
+  listPeaceForumMembers,
   listStudents,
   updateStudent,
   validateImport,
@@ -130,6 +132,37 @@ export function createStudentRouter({
         batches: values(batches),
         academicYears: values(academicYears),
       });
+    }),
+  );
+
+  router.get(
+    "/members/:memberId/photo",
+    run(async (request, response) => {
+      const photo = await getPeaceForumMemberPhoto(
+        request.authenticatedUser!.id,
+        paramValue(request.params.memberId),
+      );
+      response.setHeader("Content-Type", photo.profilePhotoMimeType!);
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader(
+        "Last-Modified",
+        (photo.profilePhotoUpdatedAt ?? new Date()).toUTCString(),
+      );
+      response.send(photo.profilePhoto);
+    }),
+  );
+
+  router.get(
+    "/members",
+    run(async (request, response) => {
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(
+        await listPeaceForumMembers(request.authenticatedUser!.id, {
+          search: typeof request.query.search === "string" ? request.query.search : undefined,
+          campusId: typeof request.query.campusId === "string" ? request.query.campusId : undefined,
+        }),
+      );
     }),
   );
 

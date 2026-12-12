@@ -15,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { formatAuditEvent } from "@/lib/audit-formatter";
+import { ClickableProfileAvatar } from "./profile-image-preview";
 import { PasswordInput } from "./password-input";
 import { RowActionMenu } from "./row-action-menu";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -72,7 +74,10 @@ type UserOptions = {
   organizationalUnits: Assignment[];
   positions?: UniversityVicePresidentPosition[];
 };
-type UserManagerRole = "System Administrator" | "Peace Forum President";
+type UserManagerRole =
+  | "System Administrator"
+  | "Peace Forum President"
+  | "University President";
 type AuditEntry = {
   id: string;
   action: string;
@@ -340,6 +345,7 @@ export function UserManagement({
   const [delegationEndsAt, setDelegationEndsAt] = useState("");
   const [form, setForm] = useState<UserForm>(emptyForm);
   const [roleValue, setRoleValue] = useState("");
+  const [roleReason, setRoleReason] = useState("");
   const [resetPassword, setResetPassword] = useState("");
   const [resetConfirmation, setResetConfirmation] = useState("");
   const [resetTokenResult, setResetTokenResult] = useState<{
@@ -389,15 +395,31 @@ export function UserManagement({
               "President's Office Chairman",
               "President's Office Staff",
             ]
-          : [
-              "President's Representative",
-              "Peace Values Education",
-              "Women Affairs",
-              "Media and Communication",
-              "Rapid Response and Early Warning",
-              "Command Post",
-              "Campus Police",
-            ],
+          : managerRole === "University President"
+            ? [
+                "Peace Forum Vice President",
+                "Secretary",
+                "President's Representative",
+                "Peace Values Education",
+                "Women Affairs",
+                "Media and Communication",
+                "Rapid Response and Early Warning",
+                "Command Post",
+                "Campus Police",
+                "University President",
+                "University Vice President",
+                "President's Office Chairman",
+                "President's Office Staff",
+              ]
+            : [
+                "President's Representative",
+                "Peace Values Education",
+                "Women Affairs",
+                "Media and Communication",
+                "Rapid Response and Early Warning",
+                "Command Post",
+                "Campus Police",
+              ],
       ),
     [managerRole],
   );
@@ -735,6 +757,11 @@ export function UserManagement({
       closePanel();
       return;
     }
+    const cleanReason = roleReason.trim();
+    if (cleanReason.length < 2) {
+      setError("Enter a reason of at least two characters for this role change.");
+      return;
+    }
     if (!window.confirm("Change this user's assigned role? Their permissions will change immediately.")) {
       return;
     }
@@ -743,7 +770,11 @@ export function UserManagement({
     try {
       await requestJson(`/api/users/${encodeURIComponent(activeUser.id)}/role`, {
         method: "PATCH",
-        body: JSON.stringify({ roleId: roleValue }),
+        body: JSON.stringify({
+          roleId: roleValue,
+          confirm: true,
+          reason: cleanReason,
+        }),
       });
       setNotice("The user's role was changed.");
       closePanel();
@@ -794,6 +825,7 @@ export function UserManagement({
   function startRoleChange(user: ManagedUser) {
     setActiveUser(user);
     setRoleValue(user.roles[0]?.role.id ?? "");
+    setRoleReason("");
     setError("");
     setPanel("role");
   }
@@ -1143,56 +1175,58 @@ export function UserManagement({
     (currentPage - 1) * pageSize,
     currentPage * pageSize,
   );
-  const sectionDefinitions = systemAdministrator
-    ? [
-        {
-          key: "peace-forum-president",
-          title: "Peace Forum President",
-          roleNames: ["Peace Forum President"],
-        },
-        {
-          key: "peace-forum-executive",
-          title: "Peace Forum Executive Members",
-          roleNames: ["Peace Forum Vice President", "Secretary"],
-        },
-        {
-          key: "university-president",
-          title: "University President",
-          roleNames: ["University President"],
-        },
-        {
-          key: "university-vice-presidents",
-          title: "University Vice Presidents",
-          roleNames: ["University Vice President"],
-        },
-        {
-          key: "presidents-office",
-          title: "President's Office",
-          roleNames: ["President's Office Chairman", "President's Office Staff"],
-        },
-        {
-          key: "other-authorized-users",
-          title: "Other Authorized Users",
-          roleNames: null,
-        },
-      ]
-    : [
-        {
-          key: "peace-forum-president",
-          title: "Peace Forum President",
-          roleNames: ["Peace Forum President"],
-        },
-        {
-          key: "peace-forum-executive",
-          title: "Peace Forum Executive Members",
-          roleNames: ["Peace Forum Vice President", "Secretary"],
-        },
-        {
-          key: "other-authorized-users",
-          title: "Other Authorized Users",
-          roleNames: null,
-        },
-      ];
+  const sectionDefinitions =
+    managerRole === "System Administrator" ||
+    managerRole === "University President"
+      ? [
+          {
+            key: "peace-forum-president",
+            title: "Peace Forum President",
+            roleNames: ["Peace Forum President"],
+          },
+          {
+            key: "peace-forum-executive",
+            title: "Peace Forum Executive Members",
+            roleNames: ["Peace Forum Vice President", "Secretary"],
+          },
+          {
+            key: "university-president",
+            title: "University President",
+            roleNames: ["University President"],
+          },
+          {
+            key: "university-vice-presidents",
+            title: "University Vice Presidents",
+            roleNames: ["University Vice President"],
+          },
+          {
+            key: "presidents-office",
+            title: "President's Office",
+            roleNames: ["President's Office Chairman", "President's Office Staff"],
+          },
+          {
+            key: "other-authorized-users",
+            title: "Other Authorized Users",
+            roleNames: null,
+          },
+        ]
+      : [
+          {
+            key: "peace-forum-president",
+            title: "Peace Forum President",
+            roleNames: ["Peace Forum President"],
+          },
+          {
+            key: "peace-forum-executive",
+            title: "Peace Forum Executive Members",
+            roleNames: ["Peace Forum Vice President", "Secretary"],
+          },
+          {
+            key: "other-authorized-users",
+            title: "Other Authorized Users",
+            roleNames: null,
+          },
+        ];
 
   function usersInSection(roleNames: string[] | null) {
     const assigned = new Set<string>();
@@ -1288,10 +1322,22 @@ export function UserManagement({
                 const protectedAccount =
                   user.isProtectedAccount ||
                   user.roles.some(({ role }) => role.name === "System Administrator");
+                const isPeaceForumPresident = user.roles.some(
+                  ({ role }) => role.name === "Peace Forum President",
+                );
+                const isUniversityPresidentTarget = user.roles.some(
+                  ({ role }) => role.name === "University President",
+                );
                 const inManagedScope =
                   user.roles.length > 0 &&
                   user.roles.every(({ role }) => manageableRoleNames.has(role.name));
-                const canManageAccount = inManagedScope && !protectedAccount;
+                const canManageAccount =
+                  inManagedScope &&
+                  !protectedAccount &&
+                  !(
+                    managerRole === "University President" &&
+                    (isPeaceForumPresident || isUniversityPresidentTarget)
+                  );
                 const actions = [
                   {
                     label: "View account and history",
@@ -1311,8 +1357,8 @@ export function UserManagement({
                           label: "Edit account",
                           onSelect: () => startEdit(user),
                         },
-                        ...(managerRole === "Peace Forum President" &&
-                        roleName(user) !== "Peace Forum President"
+                        ...(managerRole === "University President" &&
+                        !isPeaceForumPresident
                           ? [
                               {
                                 label: "Change role",
@@ -1517,7 +1563,9 @@ export function UserManagement({
           <p>
             {managerRole === "Peace Forum President"
               ? "Manage authorized Peace Forum representative and organizational-unit accounts."
-              : "Manage institutional leadership accounts and University Vice President positions."}
+              : managerRole === "University President"
+                ? "View and manage authorized institutional and Peace Forum user accounts, roles, and statuses."
+                : "Manage institutional leadership accounts and University Vice President positions."}
           </p>
         </div>
         <div className="user-management-heading-actions">
@@ -1553,7 +1601,7 @@ export function UserManagement({
               <UserPlus size={16} aria-hidden="true" />
               Submit account request
             </Link>
-          ) : (
+          ) : systemAdministrator ? (
             <button
               type="button"
               className="user-primary-button"
@@ -1562,6 +1610,11 @@ export function UserManagement({
               <UserPlus size={16} aria-hidden="true" />
               Create leadership account
             </button>
+          ) : (
+            <Link className="user-primary-button" href="/dashboard/account-approvals">
+              <Shield size={16} aria-hidden="true" />
+              Account Approval
+            </Link>
           )}
         </div>
       </div>
@@ -2015,14 +2068,30 @@ export function UserManagement({
             <h3 className="user-history-title">Position history</h3>
             {positionHistory.length === 0 ? <p className="user-empty-history">No position changes have been recorded.</p> : (
               <ol className="user-history-list">
-                {positionHistory.map((entry) => (
-                  <li key={entry.id}>
-                    <strong>{entry.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
-                    <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
-                    <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                    {entry.detail ? <code>{JSON.stringify(entry.detail)}</code> : null}
-                  </li>
-                ))}
+                {positionHistory.map((entry) => {
+                  const formatted = formatAuditEvent({
+                    action: entry.action,
+                    entityType: "UniversityVicePresidentPosition",
+                    detail: entry.detail,
+                  });
+                  return (
+                    <li key={entry.id}>
+                      <strong>{formatted.title}</strong>
+                      <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
+                      <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+                      {formatted.summary ? <p>{formatted.summary}</p> : null}
+                      {formatted.changes.length > 0 ? (
+                        <ul className="audit-change-list">
+                          {formatted.changes.map((change) => (
+                            <li key={change.field}>
+                              <strong>{change.field}:</strong> {change.from ?? "—"} → {change.to ?? "—"}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             )}
           </div>
@@ -2054,7 +2123,7 @@ export function UserManagement({
                       <strong>{decision.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
                       <span>{decision.actor ? `${decision.actor.fullName} (@${decision.actor.username})` : "System"}</span>
                       <time dateTime={decision.createdAt}>{formatDate(decision.createdAt)}</time>
-                      {decision.reason ? <code>{decision.reason}</code> : null}
+                      {decision.reason ? <p>{decision.reason}</p> : null}
                     </li>
                   ))}
                 </ol>
@@ -2062,8 +2131,7 @@ export function UserManagement({
             ) : null}
             {requestPanel.status === "PENDING_APPROVAL" ? (
               <p className="user-dialog-copy">
-                Pending requests are awaiting President&apos;s Office Chairman
-                authorization.
+                Pending requests are awaiting authorized approval.
               </p>
             ) : null}
           </div>
@@ -2154,6 +2222,18 @@ export function UserManagement({
       {panel === "view" && activeUser ? (
         <Dialog title="Account details and history" onClose={closePanel}>
           <div className="user-detail-content">
+            <div style={{ display: "flex", alignItems: "center", gap: "0.9rem", marginBottom: "0.75rem" }}>
+              <ClickableProfileAvatar
+                src={`/api/profile/photo/${encodeURIComponent(activeUser.id)}`}
+                name={activeUser.fullName}
+                subtitle={`@${activeUser.username} · ${roleName(activeUser)}`}
+                size={54}
+              />
+              <div>
+                <strong>{activeUser.fullName}</strong>
+                <div className="user-table-secondary">@{activeUser.username} · {roleName(activeUser)}</div>
+              </div>
+            </div>
             <dl className="user-detail-grid">
               <div><dt>Full name</dt><dd>{activeUser.fullName}</dd></div>
               <div><dt>Username</dt><dd>{activeUser.username}</dd></div>
@@ -2172,14 +2252,30 @@ export function UserManagement({
             <h3 className="user-history-title">Account history</h3>
             {auditEntries.length === 0 ? <p className="user-empty-history">No account changes have been recorded.</p> : (
               <ol className="user-history-list">
-                {auditEntries.map((entry) => (
-                  <li key={entry.id}>
-                    <strong>{entry.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
-                    <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
-                    <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                    {entry.detail ? <code>{JSON.stringify(entry.detail)}</code> : null}
-                  </li>
-                ))}
+                {auditEntries.map((entry) => {
+                  const formatted = formatAuditEvent({
+                    action: entry.action,
+                    entityType: "User",
+                    detail: entry.detail,
+                  });
+                  return (
+                    <li key={entry.id}>
+                      <strong>{formatted.title}</strong>
+                      <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
+                      <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+                      {formatted.summary ? <p>{formatted.summary}</p> : null}
+                      {formatted.changes.length > 0 ? (
+                        <ul className="audit-change-list">
+                          {formatted.changes.map((change) => (
+                            <li key={change.field}>
+                              <strong>{change.field}:</strong> {change.from ?? "—"} → {change.to ?? "—"}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             )}
             {managerRole === "Peace Forum President" &&
@@ -2250,8 +2346,20 @@ export function UserManagement({
           <div className="user-form">
             <p className="user-dialog-copy">Changing the role immediately changes this account’s permissions. The System Administrator role cannot be assigned here.</p>
             <label>User role<select value={roleValue} onChange={(event) => setRoleValue(event.target.value)}>{options?.roles.filter((role) => role.changeAllowed).map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
+            <label>
+              Authorization reason
+              <textarea
+                required
+                minLength={2}
+                maxLength={1000}
+                rows={3}
+                value={roleReason}
+                onChange={(event) => setRoleReason(event.target.value)}
+                placeholder="State why this role reassignment is being authorized."
+              />
+            </label>
             {error ? <p className="user-alert is-error" role="alert">{error}</p> : null}
-            <div className="user-dialog-actions"><button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button><button type="button" className="user-primary-button" disabled={busy || !roleValue} onClick={() => void changeRole()}>{busy ? "Updating…" : "Change role"}</button></div>
+            <div className="user-dialog-actions"><button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button><button type="button" className="user-primary-button" disabled={busy || !roleValue || roleReason.trim().length < 2} onClick={() => void changeRole()}>{busy ? "Updating…" : "Change role"}</button></div>
           </div>
         </Dialog>
       ) : null}

@@ -8,6 +8,8 @@ import {
   decidePendingMessage,
   getChatAttachment,
   getConversation,
+  getParticipantPhoto,
+  getUnreadMessageSummary,
   listConversations,
   listPendingApprovals,
   listRecipients,
@@ -119,6 +121,33 @@ export function createMessagingRouter(middleware: MessagingMiddleware) {
       }
       response.setHeader("Cache-Control", "private, no-store");
       response.json({ messages: await listPendingApprovals() });
+    }),
+  );
+
+  router.get(
+    "/unread-summary",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(await getUnreadMessageSummary(request.authenticatedUser!.id));
+    }),
+  );
+
+  router.get(
+    "/participants/:userId/photo",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const photo = await getParticipantPhoto(
+        request.authenticatedUser!.id,
+        paramValue(request.params.userId),
+      );
+      response.setHeader("Content-Type", photo.mimeType);
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      if (photo.updatedAt) {
+        response.setHeader("Last-Modified", photo.updatedAt.toUTCString());
+      }
+      response.send(photo.data);
     }),
   );
 

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import {
@@ -125,17 +126,20 @@ export default async function DashboardModulePage({
   if (module === "users") {
     const managerRole = session.user.roles.find(
       (role) =>
-        role === "System Administrator" || role === "Peace Forum President",
+        role === "System Administrator" ||
+        role === "Peace Forum President" ||
+        role === "University President",
     );
     if (managerRole) return <UserManagement managerRole={managerRole} />;
     // Leadership roles with users:read get a strictly read-only directory.
     if (session.user.permissions.includes("users:read")) {
       return <UserDirectoryReadonly />;
     }
-    const isChairman =
-      session.user.roles.includes("President's Office Chairman") &&
+    const isApprover =
+      (session.user.roles.includes("President's Office Chairman") ||
+        session.user.roles.includes("University President")) &&
       session.user.permissions.includes("users:approve");
-    if (isChairman) return <AccountApprovalWorkspace />;
+    if (isApprover) return <AccountApprovalWorkspace />;
     if (session.user.permissions.includes("users:request")) {
       return <AccountRequestWorkspace />;
     }
@@ -143,16 +147,23 @@ export default async function DashboardModulePage({
   }
   if (module === "account-requests") return <AccountRequestWorkspace />;
   if (module === "account-approvals") {
-    const isChairman =
-      session.user.roles.includes("President's Office Chairman") &&
+    const canApprove =
+      (session.user.roles.includes("President's Office Chairman") ||
+        session.user.roles.includes("University President")) &&
       session.user.permissions.includes("users:approve");
-    if (!isChairman) notFound();
+    if (!canApprove) notFound();
     return <AccountApprovalWorkspace />;
   }
   if (module === "campuses") return <CampusManagement />;
   if (module === "notifications") return <NotificationsWorkspace />;
   if (module === "information") return <InformationWorkspace currentUserId={session.user.id} />;
-  if (module === "messages") return <MessagesWorkspace currentUserId={session.user.id} />;
+  if (module === "messages") {
+    return (
+      <Suspense fallback={null}>
+        <MessagesWorkspace currentUserId={session.user.id} />
+      </Suspense>
+    );
+  }
   if (module === "reports") {
     return (
       <section className="module-page" aria-labelledby="module-title">

@@ -10,6 +10,7 @@ import {
   History,
   Paperclip,
   Search,
+  Send,
   ShieldAlert,
   UserCheck,
   X,
@@ -17,6 +18,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { formatAuditEvent } from "@/lib/audit-formatter";
 
 // ─────────────────────────── Types ───────────────────────────
 
@@ -81,6 +83,9 @@ type CaseDetail = {
   reopenReason: string | null;
   assignedAt: string | null;
   resolvedAt: string | null;
+  forwardedToPresidentAt?: string | null;
+  forwardedToPresidentBy?: { id: string; fullName: string } | null;
+  forwardReason?: string | null;
   student: CaseStudent;
   campus: { id: string; name: string; code: string } | null;
   createdBy: { id: string; fullName: string } | null;
@@ -152,6 +157,7 @@ const historyActionLabels: Record<string, string> = {
   DECISION_RECORDED: "Decision Recorded",
   INVESTIGATORS_ASSIGNED: "Investigators Assigned",
   CASE_RESOLVERS_ASSIGNED: "Case Resolvers Assigned",
+  FORWARDED_TO_PRESIDENT: "Forwarded to University President",
 };
 
 const allStatuses: CaseStatus[] = [
@@ -231,6 +237,10 @@ export function CasesDetail({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardReason, setForwardReason] = useState("");
+  const [forwarding, setForwarding] = useState(false);
+  const [forwardError, setForwardError] = useState<string>();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -249,6 +259,28 @@ export function CasesDetail({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount
     void load();
   }, [load]);
+
+  async function submitForward(e: FormEvent) {
+    e.preventDefault();
+    if (!caseData) return;
+    setForwarding(true);
+    setForwardError(undefined);
+    try {
+      await apiJson(`/api/cases/${caseData.id}/forward`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: forwardReason.trim() }),
+      });
+      setForwardOpen(false);
+      setForwardReason("");
+      setNotice("Case formally forwarded to the University President.");
+      await load();
+    } catch (err) {
+      setForwardError(err instanceof Error ? err.message : "Unable to forward case.");
+    } finally {
+      setForwarding(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -289,12 +321,79 @@ export function CasesDetail({
               {caseData.caseNumber}
             </h1>
             <StatusBadge status={caseData.status} />
+            {caseData.forwardedToPresidentAt ? (
+              <span className="cases-status-badge cases-status-referred">
+                Forwarded to University President
+              </span>
+            ) : null}
           </div>
           <p style={{ margin: "6px 0 0", color: "var(--muted)", fontSize: 13 }}>
             {caseData.student.fullName} · {caseData.caseType} · {formatDate(caseData.incidentDate)}
           </p>
+          {caseData.forwardedToPresidentAt ? (
+            <p style={{ margin: "6px 0 0", color: "#15423e", fontSize: 12 }}>
+              Forwarded on {formatDateTime(caseData.forwardedToPresidentAt)}
+              {caseData.forwardedToPresidentBy ? ` by ${caseData.forwardedToPresidentBy.fullName}` : ""}
+              {caseData.forwardReason ? ` — ${caseData.forwardReason}` : ""}
+            </p>
+          ) : null}
         </div>
+        {canManage && !caseData.forwardedToPresidentAt ? (
+          <button
+            type="button"
+            className="user-primary-button"
+            onClick={() => {
+              setForwardError(undefined);
+              setForwardOpen(true);
+            }}
+          >
+            <Send size={14} aria-hidden="true" /> Forward to University President
+          </button>
+        ) : null}
       </div>
+
+      {forwardOpen ? (
+        <div className="user-dialog-backdrop" onMouseDown={() => setForwardOpen(false)}>
+          <section
+            className="user-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="forward-case-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header className="user-dialog-header">
+              <h2 id="forward-case-title">Forward case to University President</h2>
+              <button type="button" className="user-icon-button" onClick={() => setForwardOpen(false)} aria-label="Close dialog">
+                <X size={18} />
+              </button>
+            </header>
+            <form className="user-form" onSubmit={(e) => void submitForward(e)}>
+              <p className="user-dialog-copy">
+                Forwarding grants the University President access to this disciplinary case and sends a notification.
+              </p>
+              <label>
+                Forwarding reason
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={1000}
+                  rows={4}
+                  value={forwardReason}
+                  onChange={(e) => setForwardReason(e.target.value)}
+                  placeholder="Explain why this disciplinary case is being escalated to the University President."
+                />
+              </label>
+              {forwardError ? <p className="user-alert is-error" role="alert">{forwardError}</p> : null}
+              <div className="user-dialog-actions">
+                <button type="button" className="user-secondary-button" onClick={() => setForwardOpen(false)}>Cancel</button>
+                <button type="submit" className="user-primary-button" disabled={forwarding || forwardReason.trim().length < 5}>
+                  {forwarding ? "Forwarding…" : "Forward case"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
 
       {/* ── Notices ── */}
       {notice && (
@@ -1140,14 +1239,19 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
       </h3>
       {history.map((entry) => {
         const isOpen = expanded.has(entry.id);
-        const hasDetail = !!entry.detail && Object.keys(entry.detail as object).length > 0;
+        const formatted = formatAuditEvent({
+          action: entry.action,
+          entityType: "DisciplinaryCase",
+          detail: entry.detail,
+        });
+        const hasDetail = formatted.attributes.length > 0 || formatted.changes.length > 0;
         return (
           <div key={entry.id} className="case-history-entry">
             <div className="case-history-dot" style={{ marginTop: 3 }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span style={{ fontWeight: 600, fontSize: 13, color: "#263d35", fontFamily: "Arial, Helvetica, sans-serif" }}>
-                  {historyActionLabels[entry.action] ?? entry.action.replaceAll("_", " ")}
+                  {historyActionLabels[entry.action] ?? formatted.title}
                 </span>
                 <span style={{ fontSize: 12, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
                   by {entry.actor}
@@ -1156,6 +1260,11 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
                   {formatDateTime(entry.createdAt)}
                 </span>
               </div>
+              {formatted.summary ? (
+                <p style={{ margin: "4px 0 0", fontSize: 12, color: "#52635a" }}>
+                  {formatted.summary}
+                </p>
+              ) : null}
               {hasDetail && (
                 <div style={{ marginTop: 4 }}>
                   <button
@@ -1167,9 +1276,30 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
                     {isOpen ? "Hide details" : "Show details"}
                   </button>
                   {isOpen && (
-                    <pre style={{ margin: "6px 0 0", fontSize: 11, color: "#52635a", background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 3, padding: "8px 10px", overflowX: "auto", fontFamily: "monospace" }}>
-                      {JSON.stringify(entry.detail, null, 2)}
-                    </pre>
+                    <div className="audit-detail-panel" style={{ marginTop: 6 }}>
+                      {formatted.changes.length > 0 ? (
+                        <ul className="audit-change-list">
+                          {formatted.changes.map((change) => (
+                            <li key={change.field}>
+                              <strong>{change.field}:</strong>{" "}
+                              <span className="audit-change-before">{change.from ?? "—"}</span>
+                              {" → "}
+                              <span className="audit-change-after">{change.to ?? "—"}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {formatted.attributes.length > 0 ? (
+                        <dl className="audit-attribute-list">
+                          {formatted.attributes.map((attr) => (
+                            <div key={attr.label}>
+                              <dt>{attr.label}:</dt>
+                              <dd>{attr.value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               )}

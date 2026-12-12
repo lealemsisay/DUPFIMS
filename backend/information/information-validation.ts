@@ -65,7 +65,21 @@ export const informationQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(10),
 });
 
+export const forwardInformationSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+});
+
+export const distributeInformationSchema = z.object({
+  recipientIds: z
+    .array(z.string().trim().min(1).max(64))
+    .min(1, "Select at least one intended recipient.")
+    .max(50),
+  note: z.string().trim().max(2000).optional(),
+});
+
 export type CreateInformationInput = z.infer<typeof createInformationSchema>;
 export type UpdateInformationInput = z.infer<typeof updateInformationSchema>;
 export type ReviewInformationInput = z.infer<typeof reviewInformationSchema>;
+export type ForwardInformationInput = z.infer<typeof forwardInformationSchema>;
+export type DistributeInformationInput = z.infer<typeof distributeInformationSchema>;
 export type InformationQuery = z.infer<typeof informationQuerySchema>;

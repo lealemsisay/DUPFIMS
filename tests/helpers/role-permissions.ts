@@ -26,7 +26,7 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
     "dashboard:read", "users:manage", "users:read", "users:request", "student:read",
     "student:manage", "student:import", "settings:manage", "customfields:manage",
     "case:read", "case:manage", "information:read", "information:submit",
-    "information:manage", "information:review", "notifications:read", "messages:read",
+    "information:manage", "information:review", "information:forward", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "messages:approve", "reports:read",
     "reports:manage", "delegations:manage", "audit:read",
   ],
@@ -36,7 +36,7 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
     "messages:read", "messages:send", "messages:broadcast:approval", "reports:manage",
   ],
   Secretary: [
-    "dashboard:read", "users:read", "users:request", "student:read", "student:manage",
+    "dashboard:read", "users:read", "student:read", "student:manage",
     "case:read", "case:manage", "information:read", "information:submit",
     "notifications:read", "messages:read", "messages:send", "reports:read",
     "reports:manage",
@@ -46,32 +46,33 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
     "notifications:read", "messages:read", "messages:send",
   ],
   "Peace Values Education": [
-    "case:read", "case:manage", "dashboard:read", "information:submit",
-    "notifications:read", "messages:read", "messages:send",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
+    "information:submit", "notifications:read", "messages:read", "messages:send",
   ],
   "Women Affairs": [
-    "case:read", "case:manage", "dashboard:read", "information:submit",
-    "notifications:read", "messages:read", "messages:send",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
+    "information:submit", "notifications:read", "messages:read", "messages:send",
   ],
   "Media and Communication": [
-    "case:read", "case:manage", "dashboard:read", "information:submit",
-    "notifications:read", "messages:read", "messages:send",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
+    "information:submit", "notifications:read", "messages:read", "messages:send",
   ],
   "Rapid Response and Early Warning": [
-    "case:read", "case:manage", "dashboard:read", "information:read",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
     "information:submit", "information:manage", "notifications:read",
     "messages:read", "messages:send",
   ],
   "Command Post": [
-    "case:read", "case:manage", "dashboard:read", "information:read",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
     "information:submit", "notifications:read", "messages:read", "messages:send",
   ],
   "Campus Police": [
-    "case:read", "case:manage", "dashboard:read", "information:read",
+    "case:read", "case:manage", "dashboard:read", "student:read", "information:read",
     "information:submit", "notifications:read", "messages:read", "messages:send",
   ],
   "University President": [
-    "dashboard:read", "student:read", "student:import", "information:read",
+    "dashboard:read", "users:read", "users:manage", "users:approve", "campuses:manage",
+    "student:read", "student:import", "case:read", "information:read",
     "notifications:read", "messages:read", "messages:send", "messages:broadcast",
     "reports:read", "audit:read", "profile:contact:read",
   ],
@@ -83,16 +84,15 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
   "President's Office Chairman": [
     "dashboard:read", "information:read", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "reports:read", "reports:manage",
-    "users:read", "users:request", "users:approve", "audit:read",
+    "users:read", "users:approve", "audit:read",
     "profile:contact:read",
   ],
   "President's Office Staff": [
-    "dashboard:read", "users:request", "information:read", "notifications:read",
-    "messages:read",
+    "dashboard:read", "notifications:read", "messages:read",
   ],
   "System Administrator": [
     "dashboard:read", "users:manage", "users:read", "users:request",
-    "campuses:manage", "notifications:read",
+    "notifications:read",
   ],
 };
 

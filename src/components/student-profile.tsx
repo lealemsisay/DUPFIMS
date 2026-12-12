@@ -3,6 +3,7 @@
 import { ArrowLeft, Pencil, RefreshCw, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { formatAuditEvent } from "@/lib/audit-formatter";
 import { StudentForm } from "./student-form";
 import type { StudentDetail, StudentOptions } from "@/lib/student-types";
 
@@ -56,12 +57,12 @@ export function StudentProfile({
     <section className="module-page user-management" aria-labelledby="student-profile-title">
       <div className="dashboard-welcome user-management-heading">
         <div>
-          <h1 id="student-profile-title">{student?.fullName ?? "Student profile"}</h1>
+          <h1 id="student-profile-title">{student?.fullName ?? "Member profile"}</h1>
           <p>{student ? `${student.studentId} · ${student.campus.name}` : "Registered student record"}</p>
         </div>
         <div className="user-management-heading-actions">
           <Link className="user-secondary-button" href="/dashboard/students">
-            <ArrowLeft aria-hidden="true" size={14} /> Back to students
+            <ArrowLeft aria-hidden="true" size={14} /> Back to Peace Forum Members
           </Link>
           <button className="user-secondary-button" type="button" onClick={() => void load()}>
             <RefreshCw aria-hidden="true" size={14} /> Refresh
@@ -131,20 +132,49 @@ export function StudentProfile({
               <div className="user-table-wrap">
                 <table className="user-table">
                   <thead>
-                    <tr><th>When</th><th>Action</th><th>Actor</th><th>Details</th></tr>
+                    <tr><th>When</th><th>Event</th><th>Actor</th><th>Details</th></tr>
                   </thead>
                   <tbody>
                     {student.history.length === 0 ? (
                       <tr><td className="user-table-message" colSpan={4}>No history recorded.</td></tr>
                     ) : (
-                      student.history.map((entry) => (
-                        <tr key={entry.id}>
-                          <td>{formatDate(entry.createdAt)}</td>
-                          <td>{entry.action.replaceAll("_", " ")}</td>
-                          <td>{entry.actor ?? "System"}</td>
-                          <td><code>{JSON.stringify(entry.detail)}</code></td>
-                        </tr>
-                      ))
+                      student.history.map((entry) => {
+                        const formatted = formatAuditEvent({
+                          action: entry.action,
+                          entityType: "Student",
+                          detail: entry.detail,
+                          actorName: entry.actor,
+                        });
+                        return (
+                          <tr key={entry.id}>
+                            <td>{formatDate(entry.createdAt)}</td>
+                            <td>
+                              <span className="audit-category-badge">{formatted.category}</span>
+                              <span className="user-table-secondary" style={{ color: "#20372c", fontWeight: 600 }}>
+                                {formatted.title}
+                              </span>
+                            </td>
+                            <td>{entry.actor ?? "System"}</td>
+                            <td>
+                              <div className="audit-detail-formatted">
+                                <p className="audit-detail-summary">{formatted.summary}</p>
+                                {formatted.changes.length > 0 ? (
+                                  <div className="audit-changes-list">
+                                    {formatted.changes.map((c, idx) => (
+                                      <span key={`${c.field}-${idx}`} className="audit-change-pill">
+                                        <strong>{c.field}:</strong>{" "}
+                                        {c.from !== undefined && c.to !== undefined
+                                          ? `${c.from} → ${c.to}`
+                                          : c.to ?? c.from ?? "Updated"}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

@@ -14,6 +14,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { ClickableProfileAvatar } from "./profile-image-preview";
 import { RowActionMenu } from "./row-action-menu";
 import { StudentForm } from "./student-form";
 import type {
@@ -43,6 +44,29 @@ type Filters = {
 
 type Position = { id: string; title: string; assignedUser: unknown };
 
+type PeaceForumMember = {
+  id: string;
+  username: string;
+  fullName: string;
+  status: string;
+  hasPhoto: boolean;
+  photoUrl: string | null;
+  roles: string[];
+  position: string;
+  organizationalUnits: string[];
+  campuses: Array<{ id: string; name: string; code: string; isPrimary: boolean }>;
+  studentRecordId: string | null;
+  studentId: string | null;
+  department: string | null;
+  program: string | null;
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+  email: string | null;
+  phoneNumber: string | null;
+  contactsVisible: boolean;
+};
+
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const data = (await response.json()) as T & { error?: string };
@@ -57,6 +81,15 @@ async function fileToBase64(file: File) {
     binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
   }
   return btoa(binary);
+}
+
+function initials(name: string) {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
 }
 
 export function StudentManagement({
@@ -74,6 +107,11 @@ export function StudentManagement({
     batches: [],
     academicYears: [],
   });
+  const [members, setMembers] = useState<PeaceForumMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(true);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberCampusId, setMemberCampusId] = useState("");
+
   const [data, setData] = useState<StudentListResponse>({
     students: [],
     total: 0,
@@ -108,6 +146,23 @@ export function StudentManagement({
   const [preview, setPreview] = useState<ImportPreview>();
   const [importBusy, setImportBusy] = useState(false);
 
+  const loadMembers = useCallback(async () => {
+    setMembersLoading(true);
+    const params = new URLSearchParams();
+    if (memberSearch.trim()) params.set("search", memberSearch.trim());
+    if (memberCampusId) params.set("campusId", memberCampusId);
+    try {
+      const result = await apiJson<{ members: PeaceForumMember[] }>(
+        `/api/students/members?${params.toString()}`,
+      );
+      setMembers(result.members ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load Peace Forum members.");
+    } finally {
+      setMembersLoading(false);
+    }
+  }, [memberCampusId, memberSearch]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(undefined);
@@ -123,11 +178,18 @@ export function StudentManagement({
     try {
       setData(await apiJson<StudentListResponse>(`/api/students?${params.toString()}`));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load student records.");
+      setError(cause instanceof Error ? cause.message : "Unable to load member records.");
     } finally {
       setLoading(false);
     }
   }, [filters, page, pageSize]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadMembers();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadMembers]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -203,7 +265,7 @@ export function StudentManagement({
       link.click();
       URL.revokeObjectURL(url);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to export students.");
+      setError(cause instanceof Error ? cause.message : "Unable to export members.");
     }
   }
 
@@ -257,11 +319,12 @@ export function StudentManagement({
       setImportOpen(false);
       setPreview(undefined);
       setNotice(
-        `${result.imported} student${result.imported === 1 ? "" : "s"} imported; ${result.accountsCreated} account${result.accountsCreated === 1 ? "" : "s"} created.`,
+        `${result.imported} record${result.imported === 1 ? "" : "s"} imported; ${result.accountsCreated} account${result.accountsCreated === 1 ? "" : "s"} created.`,
       );
       void load();
+      void loadMembers();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to import students.");
+      setError(cause instanceof Error ? cause.message : "Unable to import records.");
     } finally {
       setImportBusy(false);
     }
@@ -271,11 +334,20 @@ export function StudentManagement({
     <section className="module-page user-management" aria-labelledby="students-title">
       <div className="dashboard-welcome user-management-heading">
         <div>
-          <h1 id="students-title">Student Management</h1>
-          <p>Registered students in your authorized campuses</p>
+          <h1 id="students-title">Peace Forum Members</h1>
+          <p>
+            Approved Peace Forum members and student registry records within your authorized campuses.
+          </p>
         </div>
         <div className="user-management-heading-actions">
-          <button className="user-secondary-button" type="button" onClick={() => void load()}>
+          <button
+            className="user-secondary-button"
+            type="button"
+            onClick={() => {
+              void loadMembers();
+              void load();
+            }}
+          >
             <RefreshCw aria-hidden="true" size={14} /> Refresh
           </button>
           <button className="user-secondary-button" type="button" onClick={() => void exportStudents("csv")}>
@@ -298,7 +370,7 @@ export function StudentManagement({
                 setFormOpen(true);
               }}
             >
-              <Plus aria-hidden="true" size={14} /> Register student
+              <Plus aria-hidden="true" size={14} /> Register member
             </button>
           ) : null}
         </div>
@@ -307,141 +379,261 @@ export function StudentManagement({
       {error ? <p className="user-alert is-error">{error}</p> : null}
       {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
-      <div className="user-list-card">
-        <div className="user-filters">
-          <form className="user-search" onSubmit={applySearch}>
-            <Search aria-hidden="true" size={14} />
-            <input
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              placeholder="Search name, ID, department, or program"
-              aria-label="Search students"
-            />
-          </form>
-          <select
-            aria-label="Filter by campus"
-            value={filters.campusId}
-            onChange={(event) => setFilter("campusId", event.target.value)}
-          >
-            <option value="">All campuses</option>
-            {options.campuses.map((campus) => (
-              <option key={campus.id} value={campus.id}>{campus.name}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by department"
-            value={filters.department}
-            onChange={(event) => setFilter("department", event.target.value)}
-          >
-            <option value="">All departments</option>
-            {options.departments.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-          <select
-            aria-label="Filter by academic year"
-            value={filters.academicYear}
-            onChange={(event) => setFilter("academicYear", event.target.value)}
-          >
-            <option value="">All academic years</option>
-            {options.academicYears.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-          <select
-            aria-label="Filter by sex"
-            value={filters.sex}
-            onChange={(event) => setFilter("sex", event.target.value)}
-          >
-            <option value="">All sexes</option>
-            <option value="MALE">Male</option>
-            <option value="FEMALE">Female</option>
-            <option value="OTHER">Other</option>
-          </select>
-        </div>
+      <div className="user-sections">
+        {/* Continuous Section 1: Approved Peace Forum Members */}
+        <section className="user-list-card" aria-label="Approved Peace Forum members">
+          <header className="user-section-header">
+            <h2>Approved Peace Forum Members</h2>
+            <span>{members.length} active member{members.length === 1 ? "" : "s"}</span>
+          </header>
 
-        <div className="user-table-wrap">
-          <table className="user-table student-table">
-            <thead>
-              <tr>
-                <th><button type="button" className="student-sort" onClick={() => toggleSort("studentId")}>Student ID {sortIcon("studentId")}</button></th>
-                <th><button type="button" className="student-sort" onClick={() => toggleSort("fullName")}>Name {sortIcon("fullName")}</button></th>
-                <th><button type="button" className="student-sort" onClick={() => toggleSort("campus")}>Campus {sortIcon("campus")}</button></th>
-                <th><button type="button" className="student-sort" onClick={() => toggleSort("department")}>Department {sortIcon("department")}</button></th>
-                <th>Program</th>
-                <th><button type="button" className="student-sort" onClick={() => toggleSort("academicYear")}>Academic year {sortIcon("academicYear")}</button></th>
-                <th>Account</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr><td className="user-table-message" colSpan={8}>Loading students…</td></tr>
-              ) : data.students.length === 0 ? (
-                <tr><td className="user-table-message" colSpan={8}>No student records match these filters.</td></tr>
-              ) : (
-                data.students.map((student) => (
-                  <tr key={student.id}>
-                    <td><strong>{student.studentId}</strong><span className="user-table-secondary">{student.sex}</span></td>
-                    <td>{student.fullName}</td>
-                    <td>{student.campus.name}<span className="user-table-secondary">{student.campus.code}</span></td>
-                    <td>{student.department}</td>
-                    <td>{student.program}</td>
-                    <td>{student.academicYear}</td>
-                    <td>{student.accountUsername ? `@${student.accountUsername}` : "Not provisioned"}</td>
-                    <td>
-                      <RowActionMenu
-                        label={student.fullName}
-                        actions={[
-                          {
-                            label: "View profile",
-                            onSelect: () => router.push(`/dashboard/students/${encodeURIComponent(student.id)}`),
-                          },
-                          ...(canManage
-                            ? [{
-                                label: "Edit record",
-                                onSelect: () => {
-                                  setEditing(student);
-                                  setFormOpen(true);
-                                },
-                              }]
-                            : []),
-                        ]}
-                      />
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="user-pagination">
-          <span>
-            {data.total} record{data.total === 1 ? "" : "s"} · page {data.page} of {data.pageCount}
-          </span>
-          <div>
+          <div className="user-filters">
+            <div className="user-search">
+              <Search aria-hidden="true" size={14} />
+              <input
+                type="search"
+                value={memberSearch}
+                onChange={(event) => setMemberSearch(event.target.value)}
+                placeholder="Search Peace Forum members by name, role, campus, department, block, or dorm"
+                aria-label="Search Peace Forum members"
+              />
+            </div>
             <select
-              aria-label="Rows per page"
-              value={pageSize}
-              onChange={(event) => {
-                setPage(1);
-                setPageSize(Number(event.target.value));
-              }}
+              aria-label="Filter members by campus"
+              value={memberCampusId}
+              onChange={(event) => setMemberCampusId(event.target.value)}
             >
-              {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size} / page</option>)}
+              <option value="">All campuses</option>
+              {options.campuses.map((campus) => (
+                <option key={campus.id} value={campus.id}>{campus.name}</option>
+              ))}
             </select>
-            <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-              <ChevronLeft aria-hidden="true" size={13} /> Previous
-            </button>
-            <button type="button" disabled={page >= data.pageCount} onClick={() => setPage(page + 1)}>
-              Next <ChevronRight aria-hidden="true" size={13} />
-            </button>
+          </div>
+
+          <div className="user-table-wrap">
+            <table className="user-table">
+              <thead>
+                <tr>
+                  <th>Photo</th>
+                  <th>Full name</th>
+                  <th>Role &amp; position</th>
+                  <th>Campus</th>
+                  <th>Department</th>
+                  <th>Block</th>
+                  <th>Dorm</th>
+                  <th>Contact details</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {membersLoading ? (
+                  <tr><td className="user-table-message" colSpan={9}>Loading Peace Forum members…</td></tr>
+                ) : members.length === 0 ? (
+                  <tr><td className="user-table-message" colSpan={9}>No approved Peace Forum members match these filters.</td></tr>
+                ) : (
+                  members.map((member) => (
+                    <tr key={member.id}>
+                      <td>
+                        <ClickableProfileAvatar
+                          src={member.photoUrl}
+                          name={member.fullName}
+                          subtitle={member.roles.join(", ")}
+                          size={38}
+                          fallbackText={initials(member.fullName)}
+                        />
+                      </td>
+                      <td>
+                        <strong>{member.fullName}</strong>
+                        <span className="user-table-secondary">
+                          @{member.username}
+                          {member.studentId ? ` · ${member.studentId}` : ""}
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{member.roles.join(", ")}</strong>
+                        {member.position && member.position !== member.roles.join(", ") ? (
+                          <span className="user-table-secondary">{member.position}</span>
+                        ) : null}
+                      </td>
+                      <td>
+                        {member.campuses.map((campus) => campus.name).join(", ") || "University-wide"}
+                      </td>
+                      <td>{member.department ?? "—"}</td>
+                      <td>{member.block ?? "—"}</td>
+                      <td>
+                        {[member.dormitory, member.room].filter(Boolean).join(" / ") || "—"}
+                      </td>
+                      <td>
+                        {member.contactsVisible ? (
+                          <>
+                            <span>{member.email ?? "No email"}</span>
+                            <span className="user-table-secondary">
+                              {member.phoneNumber ?? "No phone"}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="user-table-secondary">Permitted roles only</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`user-status user-status-${member.status.toLowerCase()}`}>
+                          {member.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Continuous Section 2: Registered Student Member Records */}
+        <div className="user-list-card">
+          <header className="user-section-header">
+            <h2>Member Registry &amp; Dormitory Records</h2>
+            <span>{data.total} record{data.total === 1 ? "" : "s"}</span>
+          </header>
+          <div className="user-filters">
+            <form className="user-search" onSubmit={applySearch}>
+              <Search aria-hidden="true" size={14} />
+              <input
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                placeholder="Search name, ID, department, or program"
+                aria-label="Search member records"
+              />
+            </form>
+            <select
+              aria-label="Filter by campus"
+              value={filters.campusId}
+              onChange={(event) => setFilter("campusId", event.target.value)}
+            >
+              <option value="">All campuses</option>
+              {options.campuses.map((campus) => (
+                <option key={campus.id} value={campus.id}>{campus.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by department"
+              value={filters.department}
+              onChange={(event) => setFilter("department", event.target.value)}
+            >
+              <option value="">All departments</option>
+              {options.departments.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+            <select
+              aria-label="Filter by academic year"
+              value={filters.academicYear}
+              onChange={(event) => setFilter("academicYear", event.target.value)}
+            >
+              <option value="">All academic years</option>
+              {options.academicYears.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+            <select
+              aria-label="Filter by sex"
+              value={filters.sex}
+              onChange={(event) => setFilter("sex", event.target.value)}
+            >
+              <option value="">All sexes</option>
+              <option value="MALE">Male</option>
+              <option value="FEMALE">Female</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </div>
+
+          <div className="user-table-wrap">
+            <table className="user-table student-table">
+              <thead>
+                <tr>
+                  <th><button type="button" className="student-sort" onClick={() => toggleSort("studentId")}>Student ID {sortIcon("studentId")}</button></th>
+                  <th><button type="button" className="student-sort" onClick={() => toggleSort("fullName")}>Name {sortIcon("fullName")}</button></th>
+                  <th><button type="button" className="student-sort" onClick={() => toggleSort("campus")}>Campus {sortIcon("campus")}</button></th>
+                  <th><button type="button" className="student-sort" onClick={() => toggleSort("department")}>Department {sortIcon("department")}</button></th>
+                  <th>Block</th>
+                  <th>Dorm</th>
+                  <th><button type="button" className="student-sort" onClick={() => toggleSort("academicYear")}>Academic year {sortIcon("academicYear")}</button></th>
+                  <th>Account</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr><td className="user-table-message" colSpan={9}>Loading member records…</td></tr>
+                ) : data.students.length === 0 ? (
+                  <tr><td className="user-table-message" colSpan={9}>No member records match these filters.</td></tr>
+                ) : (
+                  data.students.map((student) => (
+                    <tr key={student.id}>
+                      <td><strong>{student.studentId}</strong><span className="user-table-secondary">{student.sex}</span></td>
+                      <td>
+                        <strong>{student.fullName}</strong>
+                        <span className="user-table-secondary">{student.program}</span>
+                      </td>
+                      <td>{student.campus.name}<span className="user-table-secondary">{student.campus.code}</span></td>
+                      <td>{student.department}</td>
+                      <td>{student.block ?? "—"}</td>
+                      <td>{[student.dormitory, student.room].filter(Boolean).join(" / ") || "—"}</td>
+                      <td>{student.academicYear}</td>
+                      <td>{student.accountUsername ? `@${student.accountUsername}` : "Not provisioned"}</td>
+                      <td>
+                        <RowActionMenu
+                          label={student.fullName}
+                          actions={[
+                            {
+                              label: "View profile",
+                              onSelect: () => router.push(`/dashboard/students/${encodeURIComponent(student.id)}`),
+                            },
+                            ...(canManage
+                              ? [{
+                                  label: "Edit record",
+                                  onSelect: () => {
+                                    setEditing(student);
+                                    setFormOpen(true);
+                                  },
+                                }]
+                              : []),
+                          ]}
+                        />
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="user-pagination">
+            <span>
+              {data.total} record{data.total === 1 ? "" : "s"} · page {data.page} of {data.pageCount}
+            </span>
+            <div>
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(event) => {
+                  setPage(1);
+                  setPageSize(Number(event.target.value));
+                }}
+              >
+                {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size} / page</option>)}
+              </select>
+              <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                <ChevronLeft aria-hidden="true" size={13} /> Previous
+              </button>
+              <button type="button" disabled={page >= data.pageCount} onClick={() => setPage(page + 1)}>
+                Next <ChevronRight aria-hidden="true" size={13} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       {formOpen ? (
         <div className="user-dialog-backdrop">
-          <div className="user-dialog" role="dialog" aria-modal="true" aria-label={editing ? "Edit student" : "Register student"}>
+          <div className="user-dialog" role="dialog" aria-modal="true" aria-label={editing ? "Edit member record" : "Register member"}>
             <div className="user-dialog-header">
-              <h2>{editing ? "Edit student record" : "Register student"}</h2>
+              <h2>{editing ? "Edit member record" : "Register member"}</h2>
               <button className="user-icon-button" type="button" onClick={() => setFormOpen(false)} aria-label="Close">×</button>
             </div>
             <StudentForm
@@ -452,6 +644,7 @@ export function StudentManagement({
                 setFormOpen(false);
                 setNotice(`${student.fullName} was saved.`);
                 void load();
+                void loadMembers();
               }}
             />
           </div>
@@ -460,9 +653,9 @@ export function StudentManagement({
 
       {importOpen ? (
         <div className="user-dialog-backdrop">
-          <div className="user-dialog" role="dialog" aria-modal="true" aria-label="Import students">
+          <div className="user-dialog" role="dialog" aria-modal="true" aria-label="Import members">
             <div className="user-dialog-header">
-              <h2>Import students</h2>
+              <h2>Import Peace Forum member records</h2>
               <button className="user-icon-button" type="button" onClick={() => setImportOpen(false)} aria-label="Close">×</button>
             </div>
             <div className="user-form">
@@ -517,7 +710,7 @@ export function StudentManagement({
                   onClick={() => void runImport()}
                   disabled={importBusy || !preview || preview.errors.length > 0 || preview.validCount === 0}
                 >
-                  {importBusy ? "Working..." : `Import ${preview?.validCount ?? 0} student(s)`}
+                  {importBusy ? "Working..." : `Import ${preview?.validCount ?? 0} record(s)`}
                 </button>
               </div>
               {preview ? (
