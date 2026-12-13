@@ -15,6 +15,17 @@ import {
   markConversationRead,
   sendChatMessage,
 } from "./messaging-service";
+import {
+  declineCall,
+  getActiveCallsForUser,
+  getSignalsForUser,
+  joinCall,
+  leaveCall,
+  relayWebRtcSignal,
+  startOrJoinConversationCall,
+  subscribeToCallEvents,
+  updateCallMediaState,
+} from "./call-service";
 
 type MessagingMiddleware = {
   requireSession: (request: Request, response: Response, next: NextFunction) => void;
@@ -59,6 +70,28 @@ const sendSchema = z.object({
 const approvalSchema = z.object({
   action: z.enum(["APPROVE", "REJECT", "RETURN"]),
   reason: z.string().trim().max(1000).optional(),
+});
+
+const startCallSchema = z.object({
+  mode: z.enum(["AUDIO", "VIDEO"]),
+  audioEnabled: z.boolean().optional(),
+  videoEnabled: z.boolean().optional(),
+});
+
+const joinCallSchema = z.object({
+  audioEnabled: z.boolean().optional(),
+  videoEnabled: z.boolean().optional(),
+});
+
+const callMediaSchema = z.object({
+  audioEnabled: z.boolean().optional(),
+  videoEnabled: z.boolean().optional(),
+});
+
+const callSignalSchema = z.object({
+  toUserId: z.string().trim().min(1).max(64),
+  kind: z.enum(["offer", "answer", "ice-candidate"]),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 export function createMessagingRouter(middleware: MessagingMiddleware) {
@@ -254,6 +287,134 @@ export function createMessagingRouter(middleware: MessagingMiddleware) {
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Cache-Control", "private, no-store");
       response.send(attachment.data);
+    }),
+  );
+
+  router.get(
+    "/calls/stream",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      subscribeToCallEvents(request.authenticatedUser!.id, response);
+    }),
+  );
+
+  router.get(
+    "/calls/active",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json({
+        calls: getActiveCallsForUser(request.authenticatedUser!.id),
+      });
+    }),
+  );
+
+  router.post(
+    "/conversations/:conversationId/calls",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const input = startCallSchema.parse(request.body ?? {});
+      const result = await startOrJoinConversationCall(
+        request.authenticatedUser!.id,
+        permissionSet(request),
+        paramValue(request.params.conversationId),
+        input,
+      );
+      response.status(result.existing ? 200 : 201).json(result);
+    }),
+  );
+
+  router.post(
+    "/calls/:callId/join",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const input = joinCallSchema.parse(request.body ?? {});
+      response.json(
+        await joinCall(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/calls/:callId/decline",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      response.json(
+        await declineCall(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/calls/:callId/leave",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      response.json(
+        await leaveCall(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+        ),
+      );
+    }),
+  );
+
+  router.patch(
+    "/calls/:callId/media",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const input = callMediaSchema.parse(request.body ?? {});
+      response.json(
+        await updateCallMediaState(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/calls/:callId/signal",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const input = callSignalSchema.parse(request.body);
+      response.json(
+        await relayWebRtcSignal(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.get(
+    "/calls/:callId/signals",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      const afterRaw = typeof request.query.afterSeq === "string" ? Number(request.query.afterSeq) : 0;
+      const afterSeq = Number.isFinite(afterRaw) && afterRaw >= 0 ? Math.floor(afterRaw) : 0;
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(
+        getSignalsForUser(
+          request.authenticatedUser!.id,
+          paramValue(request.params.callId),
+          afterSeq,
+        ),
+      );
     }),
   );
 

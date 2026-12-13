@@ -9,6 +9,7 @@ import {
   Lock,
   MessageSquarePlus,
   Paperclip,
+  Phone,
   RefreshCw,
   Search,
   Send,
@@ -16,10 +17,18 @@ import {
   User,
   UserPlus,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { ProfilePhotoImage } from "./profile-photo-image";
 import { ReadableErrorAlert } from "./readable-error-alert";
+import {
+  ActiveConversationCallPrompt,
+  FloatingActiveCallBar,
+  IncomingCallBanners,
+  MessagingCallStage,
+  useMessagingCalls,
+} from "./messaging-call-dock";
 import { apiError } from "@/lib/readable-errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -235,6 +244,7 @@ export function MessagesWorkspace({
   const activeThreadIdRef = useRef<string | null>(null);
   const threadLoadSeqRef = useRef(0);
   const threadRefreshSeqRef = useRef(0);
+  const pendingAcceptCallIdRef = useRef<string | null>(null);
 
   const [composeOpen, setComposeOpen] = useState(false);
   const [recipients, setRecipients] = useState<RecipientList | null>(null);
@@ -339,11 +349,46 @@ export function MessagesWorkspace({
     }
   }, [loadConversations, scrollMessagesToBottom]);
 
+  const {
+    calls: activeCalls,
+    activeCall,
+    incomingCalls,
+    localStream,
+    remoteStreams,
+    peerStates,
+    audioEnabled,
+    videoEnabled,
+    callBusy,
+    callNotice,
+    callMinimized,
+    elapsedSeconds,
+    setCallMinimized,
+    dismissNotice,
+    startConversationCall,
+    acceptCall,
+    declineIncomingCall,
+    leaveActiveCall,
+    toggleAudio,
+    toggleVideo,
+  } = useMessagingCalls({
+    currentUserId,
+    onOpenConversation: (conversationId) => {
+      if (activeThreadIdRef.current !== conversationId) {
+        void loadThread(conversationId);
+      }
+    },
+    onError: setError,
+  });
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadConversations();
       const params = new URLSearchParams(window.location.search);
       const requestedId = params.get("conversation");
+      const acceptCallId = params.get("acceptCall");
+      if (acceptCallId) {
+        pendingAcceptCallIdRef.current = acceptCallId;
+      }
       if (requestedId) {
         void loadThread(requestedId);
       }
@@ -360,6 +405,21 @@ export function MessagesWorkspace({
       window.removeEventListener("dupfims:open-conversation", onOpenConversation);
     };
   }, [loadConversations, loadThread]);
+
+  useEffect(() => {
+    const targetCallId = pendingAcceptCallIdRef.current;
+    if (!targetCallId) return;
+    const matchedCall = activeCalls.find((call) => call.id === targetCallId);
+    if (!matchedCall) return;
+    pendingAcceptCallIdRef.current = null;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("acceptCall");
+    window.history.replaceState(null, "", url.pathname + url.search);
+    const timer = window.setTimeout(() => {
+      void acceptCall(matchedCall.id);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [acceptCall, activeCalls]);
 
   useEffect(() => {
     activeThreadIdRef.current = thread?.id ?? null;
@@ -683,6 +743,29 @@ export function MessagesWorkspace({
         </div>
       ) : null}
 
+      <IncomingCallBanners
+        calls={incomingCalls}
+        busy={callBusy}
+        onAccept={(callId, audioOnly) => void acceptCall(callId, audioOnly)}
+        onDecline={(callId) => void declineIncomingCall(callId)}
+      />
+
+      {activeCall && (!thread || thread.id !== activeCall.conversationId) ? (
+        <FloatingActiveCallBar
+          call={activeCall}
+          elapsedSeconds={elapsedSeconds}
+          audioEnabled={audioEnabled}
+          videoEnabled={videoEnabled}
+          onToggleAudio={() => void toggleAudio()}
+          onToggleVideo={() => void toggleVideo()}
+          onReturnToCall={() => {
+            setCallMinimized(false);
+            void loadThread(activeCall.conversationId);
+          }}
+          onLeave={() => void leaveActiveCall()}
+        />
+      ) : null}
+
       <div className={`messaging-layout${mobileView === "thread" ? " show-thread" : ""}`}>
         <aside className="messaging-sidebar" aria-label="Conversations">
           <div className="messaging-sidebar-header">
@@ -842,15 +925,17 @@ export function MessagesWorkspace({
                       </span>
                       <span className="messaging-conversation-bottom">
                         <span className="messaging-preview">
-                          {conversation.lastMessage
-                            ? `${
-                                conversation.lastMessage.sender.id === currentUserId
-                                  ? "You: "
-                                  : conversation.type === "GROUP"
-                                    ? `${conversation.lastMessage.sender.fullName}: `
-                                    : ""
-                              }${conversation.lastMessage.body}`
-                            : "No messages yet"}
+                          {activeCalls.some((call) => call.conversationId === conversation.id)
+                            ? "Live call in progress"
+                            : conversation.lastMessage
+                              ? `${
+                                  conversation.lastMessage.sender.id === currentUserId
+                                    ? "You: "
+                                    : conversation.type === "GROUP"
+                                      ? `${conversation.lastMessage.sender.fullName}: `
+                                      : ""
+                                }${conversation.lastMessage.body}`
+                              : "No messages yet"}
                         </span>
                         {conversation.unreadCount > 0 ? (
                           <span className="messaging-unread-badge">
@@ -906,6 +991,82 @@ export function MessagesWorkspace({
                           )?.roles.join(", ") || "Direct message"}
                   </span>
                 </div>
+                {(() => {
+                  const threadActiveCall = activeCalls.find(
+                    (call) => call.conversationId === thread.id,
+                  );
+                  const inThisCall = Boolean(
+                    activeCall && activeCall.conversationId === thread.id,
+                  );
+                  if (inThisCall && activeCall) {
+                    return (
+                      <div className="messaging-thread-call-actions">
+                        <button
+                          type="button"
+                          className="call-header-button is-live"
+                          onClick={() => setCallMinimized((value) => !value)}
+                          title={callMinimized ? "Expand active call" : "Minimize active call"}
+                        >
+                          {activeCall.mode === "VIDEO" ? (
+                            <Video size={15} aria-hidden="true" />
+                          ) : (
+                            <Phone size={15} aria-hidden="true" />
+                          )}
+                          <span>{callMinimized ? "Show call" : "In call"}</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (threadActiveCall) {
+                    return (
+                      <div className="messaging-thread-call-actions">
+                        <button
+                          type="button"
+                          className="call-header-button is-joinable"
+                          disabled={callBusy}
+                          onClick={() => void acceptCall(threadActiveCall.id)}
+                          title={`Join active ${threadActiveCall.mode.toLowerCase()} call`}
+                        >
+                          {threadActiveCall.mode === "VIDEO" ? (
+                            <Video size={15} aria-hidden="true" />
+                          ) : (
+                            <Phone size={15} aria-hidden="true" />
+                          )}
+                          <span>Join call</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (!canSend || thread.participants.length < 2) {
+                    return null;
+                  }
+                  return (
+                    <div className="messaging-thread-call-actions">
+                      <button
+                        type="button"
+                        className="call-header-button"
+                        disabled={callBusy}
+                        onClick={() => void startConversationCall(thread.id, "AUDIO")}
+                        aria-label={`Start audio call in ${thread.displayName}`}
+                        title="Start audio call"
+                      >
+                        <Phone size={15} aria-hidden="true" />
+                        <span>Audio</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="call-header-button"
+                        disabled={callBusy}
+                        onClick={() => void startConversationCall(thread.id, "VIDEO")}
+                        aria-label={`Start video call in ${thread.displayName}`}
+                        title="Start video call"
+                      >
+                        <Video size={15} aria-hidden="true" />
+                        <span>Video</span>
+                      </button>
+                    </div>
+                  );
+                })()}
               </header>
 
               {requiresApproval && thread.type === "GROUP" ? (
@@ -994,6 +1155,42 @@ export function MessagesWorkspace({
                   ) : null}
                 </div>
               ) : null}
+
+              {activeCall && activeCall.conversationId === thread.id ? (
+                <MessagingCallStage
+                  call={activeCall}
+                  currentUserId={currentUserId}
+                  localStream={localStream}
+                  remoteStreams={remoteStreams}
+                  peerStates={peerStates}
+                  audioEnabled={audioEnabled}
+                  videoEnabled={videoEnabled}
+                  elapsedSeconds={elapsedSeconds}
+                  minimized={callMinimized}
+                  notice={callNotice}
+                  onDismissNotice={dismissNotice}
+                  onToggleMinimized={() => setCallMinimized((value) => !value)}
+                  onToggleAudio={() => void toggleAudio()}
+                  onToggleVideo={() => void toggleVideo()}
+                  onLeave={() => void leaveActiveCall()}
+                />
+              ) : (() => {
+                const ongoingInThread = activeCalls.find(
+                  (call) => call.conversationId === thread.id,
+                );
+                if (!ongoingInThread) return null;
+                const selfStatus = ongoingInThread.participants.find(
+                  (participant) => participant.userId === currentUserId,
+                )?.status;
+                if (selfStatus === "RINGING") return null;
+                return (
+                  <ActiveConversationCallPrompt
+                    call={ongoingInThread}
+                    busy={callBusy}
+                    onJoin={(callId, audioOnly) => void acceptCall(callId, audioOnly)}
+                  />
+                );
+              })()}
 
               <div className="messaging-messages">
                 {loadingThread ? (

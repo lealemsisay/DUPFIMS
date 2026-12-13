@@ -109,6 +109,8 @@ const ACTION_CATEGORIES: Record<string, string> = {
   CONVERSATION_CREATED: "Messaging",
   DIRECT_CONVERSATION_CREATED: "Messaging",
   CONVERSATION_PARTICIPANTS_ADDED: "Messaging",
+  CALL_STARTED: "Messaging",
+  CALL_ENDED: "Messaging",
   DISCIPLINARY_CASE_EXPORTED: "Disciplinary Cases",
   DISCIPLINARY_CASES_EXPORTED: "Disciplinary Cases",
 };
@@ -168,6 +170,8 @@ const ACTION_TITLES: Record<string, string> = {
   CONVERSATION_CREATED: "Group conversation created",
   DIRECT_CONVERSATION_CREATED: "Direct conversation started",
   CONVERSATION_PARTICIPANTS_ADDED: "Participants added to group conversation",
+  CALL_STARTED: "Voice or video call started",
+  CALL_ENDED: "Voice or video call ended",
   DISCIPLINARY_CASE_EXPORTED: "Disciplinary case exported",
   DISCIPLINARY_CASES_EXPORTED: "Disciplinary cases exported",
 };
@@ -204,6 +208,9 @@ const FIELD_LABELS: Record<string, string> = {
   successorUsername: "New president",
   participantCount: "Participants",
   addedCount: "Added participants",
+  callMode: "Call type",
+  conversationType: "Conversation type",
+  durationSeconds: "Duration (seconds)",
   studentId: "Student ID",
   caseNumber: "Case number",
 };

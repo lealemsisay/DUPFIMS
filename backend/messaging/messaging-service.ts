@@ -161,7 +161,7 @@ function conversationTitle(
   return other?.user.fullName ?? "Direct conversation";
 }
 
-function serializeParticipant(
+export function serializeParticipant(
   participant: ConversationWithParticipants["participants"][number],
 ) {
   return {
@@ -204,7 +204,7 @@ function serializeMessage(message: MessageWithRelations) {
   };
 }
 
-async function loadConversationForUser(conversationId: string, userId: string) {
+export async function loadConversationForUser(conversationId: string, userId: string) {
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, participants: { some: { userId } } },
     include: conversationInclude,
