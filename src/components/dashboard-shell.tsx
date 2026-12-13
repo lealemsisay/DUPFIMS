@@ -284,6 +284,13 @@ export function DashboardShell({
       }
     }
     void loadUnreadCount();
+    const onNotificationsUpdated = () => {
+      void loadUnreadCount();
+    };
+    window.addEventListener("dupfims:notifications-updated", onNotificationsUpdated);
+    return () => {
+      window.removeEventListener("dupfims:notifications-updated", onNotificationsUpdated);
+    };
   }, [pathname]);
 
   const loadMessageSummary = useCallback(async () => {

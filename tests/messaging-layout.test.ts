@@ -74,3 +74,14 @@ test("chat composer is outside the scroll container and polling is stable", () =
   assert.match(workspace, /--messaging-visible-height/);
   assert.doesNotMatch(workspace, /\.scrollIntoView\s*\(/);
 });
+
+test("new conversation dialog disables auto-selected creator and separates direct vs group selection", () => {
+  const workspace = source("src/components/messages-workspace.tsx");
+
+  assert.match(workspace, /is-self-disabled/);
+  assert.match(workspace, /Automatically selected/);
+  assert.match(workspace, /recipient\.id !== currentUserId/);
+  assert.match(workspace, /type=\{groupMode \? "checkbox" : "radio"\}/);
+  assert.match(workspace, /setSelectedRecipients\(\(current\) => current\.slice\(0, 1\)\)/);
+});
+
