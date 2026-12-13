@@ -58,11 +58,13 @@ export function createCampusRouter(middleware: CampusRouteMiddleware) {
   router.use((request, response, next) => {
     const authorized = request.authenticatedUser?.roles.some(
       ({ name, permissions }) =>
-        name === "System Administrator" &&
+        name === "University President" &&
         permissions.includes("campuses:manage"),
     );
     if (!authorized) {
-      response.status(403).json({ error: "You are not authorized to manage campuses." });
+      response.status(403).json({
+        error: "Only the University President is authorized to manage campuses.",
+      });
       return;
     }
     next();
@@ -145,6 +147,18 @@ export function createCampusRouter(middleware: CampusRouteMiddleware) {
       });
     }),
   );
+
+  router.delete("/", (_request, response) => {
+    response.status(403).json({
+      error: "Campuses cannot be deleted. Deactivate the campus instead.",
+    });
+  });
+
+  router.delete("/:campusId", (_request, response) => {
+    response.status(403).json({
+      error: "Campuses cannot be deleted. Deactivate the campus instead.",
+    });
+  });
 
   return router;
 }

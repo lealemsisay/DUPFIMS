@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 /* eslint-disable @typescript-eslint/no-explicit-any -- report field values and query filters are dynamic JSON payloads. */
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import {
   createReport,
   getReports,
@@ -27,14 +27,93 @@ function paramValue(value: string | string[] | undefined) {
   return "";
 }
 
+const publicReportSchema = z.object({
+  studentId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9._/-]{2,64}$/, "Invalid student ID format."),
+  fullName: z.string().trim().min(1, "Full name is required.").max(160),
+  phoneNumber: z
+    .string()
+    .trim()
+    .max(32)
+    .regex(/^[+]*[0-9\-\(\) ]+$/, "Invalid phone number format.")
+    .optional()
+    .or(z.literal("")),
+  campusId: z.string().trim().max(64).optional(),
+  department: z.string().trim().max(160).optional(),
+  problemDescription: z
+    .string()
+    .trim()
+    .min(1, "Problem description is required and cannot be empty.")
+    .max(5000),
+  fieldValues: z
+    .record(
+      z.string().min(1).max(64),
+      z.union([z.string().max(2000), z.number(), z.boolean()]),
+    )
+    .optional(),
+});
+
+const reportStatusSchema = z.object({
+  status: z.enum(["PENDING", "IN_REVIEW", "RESOLVED", "REOPENED", "ARCHIVED"]),
+});
+
+const reportCommentSchema = z.object({
+  text: z.string().trim().min(1, "Comment text is required.").max(2000),
+});
+
+const reportAssignSchema = z.object({
+  executiveId: z.string().trim().min(1, "Executive ID is required.").max(64),
+});
+
+const reportFieldTypeEnum = z.enum([
+  "TEXT",
+  "LONG_TEXT",
+  "DROPDOWN",
+  "DATE",
+  "NUMBER",
+  "FILE_UPLOAD",
+]);
+
+const reportFieldCreateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  label: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(500).optional(),
+  type: reportFieldTypeEnum,
+  isRequired: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  options: z.array(z.string().trim().max(160)).max(50).optional(),
+});
+
+const reportFieldUpdateSchema = z.object({
+  label: z.string().trim().min(1).max(160).optional(),
+  description: z.string().trim().max(500).optional(),
+  type: reportFieldTypeEnum.optional(),
+  isRequired: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  options: z.array(z.string().trim().max(160)).max(50).optional(),
+});
+
+const reportAnswersSchema = z
+  .array(
+    z.object({
+      fieldId: z.string().trim().min(1).max(64),
+      value: z.string().max(4000),
+    }),
+  )
+  .max(50);
+
 export function createReportRouter({
   requireSameOrigin,
   requireSession,
   requirePasswordChanged,
+  rateLimitPublicReport,
 }: {
   requireSameOrigin: Middleware;
   requireSession?: Middleware;
   requirePasswordChanged?: Middleware;
+  rateLimitPublicReport?: Middleware;
 }) {
   const router = Router();
 
@@ -42,17 +121,19 @@ export function createReportRouter({
   // PUBLIC REPORT SUBMISSION (no authentication required)
   // ==========================================
 
+  const publicReportHandlers: Middleware[] = [];
+  if (rateLimitPublicReport) {
+    publicReportHandlers.push(rateLimitPublicReport);
+  }
+
   router.post(
     "/",
+    ...publicReportHandlers,
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const body = request.body;
 
-        if (
-          !body?.studentId ||
-          !body?.fullName ||
-          !body?.problemDescription
-        ) {
+        if (!body?.studentId || !body?.fullName || !body?.problemDescription) {
           response.status(400).json({
             error:
               "Missing mandatory fields: studentId, fullName, problemDescription are required.",
@@ -60,46 +141,34 @@ export function createReportRouter({
           return;
         }
 
-        const studentIdRegex = /^[A-Za-z0-9._/-]{2,64}$/;
-        if (!studentIdRegex.test(String(body.studentId))) {
-          response.status(400).json({ error: "Invalid student ID format." });
-          return;
-        }
-
-        if (!String(body.problemDescription).trim()) {
+        const parsed = publicReportSchema.safeParse(body);
+        if (!parsed.success) {
           response.status(400).json({
-            error: "Problem description is required and cannot be empty.",
+            error: parsed.error.issues[0]?.message ?? "Invalid report submission.",
           });
           return;
         }
 
-        if (
-          body?.phoneNumber &&
-          !/^[+]*[0-9\-\(\) ]+$/.test(String(body.phoneNumber))
-        ) {
+        const input = parsed.data;
+        if (input.fieldValues && Object.keys(input.fieldValues).length > 30) {
           response.status(400).json({
-            error: "Invalid phone number format.",
+            error: "Too many custom field values submitted.",
           });
           return;
         }
 
         const report = await createReport({
-          studentId: String(body.studentId),
-          fullName: String(body.fullName),
-          phoneNumber:
-            body?.phoneNumber != null ? String(body.phoneNumber) : undefined,
-          campusId: body?.campusId != null ? String(body.campusId) : undefined,
-          department:
-            body?.department != null ? String(body.department) : undefined,
-          problemDescription: String(body.problemDescription),
-          fieldValues:
-            typeof body?.fieldValues === "object"
-              ? Object.fromEntries(
-                  Object.entries(body.fieldValues).map(
-                    ([k, v]: [string, any]) => [k, String(v)],
-                  ),
-                )
-              : undefined,
+          studentId: input.studentId,
+          fullName: input.fullName,
+          phoneNumber: input.phoneNumber || undefined,
+          campusId: input.campusId || undefined,
+          department: input.department || undefined,
+          problemDescription: input.problemDescription,
+          fieldValues: input.fieldValues
+            ? Object.fromEntries(
+                Object.entries(input.fieldValues).map(([k, v]) => [k, String(v)]),
+              )
+            : undefined,
         });
 
         response.setHeader("Cache-Control", "no-store");
@@ -161,93 +230,29 @@ export function createReportRouter({
     requireReportsPermission("reports:read"),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
-        const status = request.query.status as string | undefined;
-        const campusId = request.query.campusId as string | undefined;
-        const search = request.query.search as string | undefined;
-        const page = request.query.page ? Number(request.query.page) : 1;
-        const pageSize = request.query.pageSize ? Number(request.query.pageSize) : 50;
+        const status =
+          typeof request.query.status === "string"
+            ? request.query.status.slice(0, 32)
+            : undefined;
+        const campusId =
+          typeof request.query.campusId === "string"
+            ? request.query.campusId.slice(0, 64)
+            : undefined;
+        const search =
+          typeof request.query.search === "string"
+            ? request.query.search.slice(0, 200)
+            : undefined;
+        const rawPage = request.query.page ? Number(request.query.page) : 1;
+        const rawPageSize = request.query.pageSize ? Number(request.query.pageSize) : 50;
+        const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+        const pageSize = Number.isFinite(rawPageSize)
+          ? Math.min(100, Math.max(1, Math.trunc(rawPageSize)))
+          : 50;
 
         const filters: Record<string, any> = { status, campusId, search, page, pageSize };
         const result = await getReports(request.authenticatedUser!.id, filters);
         response.setHeader("Cache-Control", "private, no-store");
         response.json(result);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
-
-  router.get(
-    "/:reportId",
-    requireReportsPermission("reports:read"),
-    async (request: Request, response: Response, next: NextFunction) => {
-      try {
-        const rid = request.params.reportId as string;
-        const report = await getReportById(rid, request.authenticatedUser!.id);
-        response.setHeader("Cache-Control", "private, no-store");
-        response.json(report);
-      } catch (error) {
-        if (error instanceof StudentModuleError) {
-          response.status(error.status).json({ error: error.message, code: error.code });
-          return;
-        }
-        next(error);
-      }
-    },
-  );
-
-  router.patch(
-    "/:reportId/status",
-    requireReportsPermission("reports:manage"),
-    async (request: Request, response: Response, next: NextFunction) => {
-      try {
-        const rid = request.params.reportId as string;
-        const status = request.body.status as string;
-        const report = await updateReportStatus(rid, status, request.authenticatedUser!.id);
-        response.setHeader("Cache-Control", "private, no-store");
-        response.json(report);
-      } catch (error) {
-        if (error instanceof StudentModuleError) {
-          response.status(error.status).json({ error: error.message, code: error.code });
-          return;
-        }
-        next(error);
-      }
-    },
-  );
-
-  router.post(
-    "/:reportId/comments",
-    requireReportsPermission("reports:manage"),
-    async (request: Request, response: Response, next: NextFunction) => {
-      try {
-        const comment = await addComment(
-          request.params.reportId as string,
-          request.authenticatedUser!.id,
-          request.body.text,
-        );
-        response.setHeader("Cache-Control", "private, no-store");
-        response.json(comment);
-      } catch (error) {
-        if (error instanceof StudentModuleError) {
-          response.status(error.status).json({ error: error.message, code: error.code });
-          return;
-        }
-        next(error);
-      }
-    },
-  );
-
-  router.patch(
-    "/:reportId/assign",
-    requireReportsPermission("reports:manage"),
-    async (request: Request, response: Response, next: NextFunction) => {
-      try {
-        const rid = request.params.reportId as string;
-        const executiveId = paramValue(request.body.executiveId);
-        const report = await assignExecutive(rid, executiveId, request.authenticatedUser!.id);
-        response.setHeader("Cache-Control", "private, no-store");
-        response.json(report);
       } catch (error) {
         if (error instanceof StudentModuleError) {
           response.status(error.status).json({ error: error.message, code: error.code });
@@ -260,6 +265,7 @@ export function createReportRouter({
 
   // ==========================================
   // CUSTOMIZABLE REPORTING FIELDS (President, VP, Secretary)
+  // Registered before /:reportId to ensure static paths resolve unambiguously.
   // ==========================================
 
   function requireReportFieldsPermission() {
@@ -297,15 +303,8 @@ export function createReportRouter({
     requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
-        const field = await createReportField({
-  name: (request.body as any).name,
-  label: (request.body as any).label,
-  description: (request.body as any).description,
-  type: (request.body as any).type,
-  isRequired: (request.body as any).isRequired,
-  isActive: (request.body as any).isActive,
-  options: (request.body as any).options,
-});
+        const parsed = reportFieldCreateSchema.parse(request.body);
+        const field = await createReportField(parsed);
         response.status(201).json({ field });
       } catch (error) {
         if (error instanceof ZodError) {
@@ -322,7 +321,7 @@ export function createReportRouter({
 
   router.get(
     "/fields/all",
-    requireReportFieldsPermission,
+    requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const fields = await getReportFields({ isActive: true });
@@ -337,13 +336,21 @@ export function createReportRouter({
   router.patch(
     "/fields/:fieldId",
     requireSameOrigin,
-    requireReportFieldsPermission,
+    requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const fid = paramValue(request.params.fieldId);
-        const field = await updateReportField(fid, request.body as Record<string, any>);
+        const parsed = reportFieldUpdateSchema.parse(request.body);
+        const field = await updateReportField(fid, parsed);
         response.json({ field });
       } catch (error) {
+        if (error instanceof ZodError) {
+          response.status(400).json({
+            error: error.issues[0]?.message ?? "Invalid field update.",
+            code: "VALIDATION_FAILED",
+          });
+          return;
+        }
         if (error instanceof StudentModuleError) {
           response.status(error.status).json({ error: error.message, code: error.code });
           return;
@@ -356,7 +363,7 @@ export function createReportRouter({
   router.delete(
     "/fields/:fieldId",
     requireSameOrigin,
-    requireReportFieldsPermission,
+    requireReportFieldsPermission(),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const fid = paramValue(request.params.fieldId);
@@ -372,24 +379,130 @@ export function createReportRouter({
     },
   );
 
+  router.get(
+    "/:reportId",
+    requireReportsPermission("reports:read"),
+    async (request: Request, response: Response, next: NextFunction) => {
+      try {
+        const rid = paramValue(request.params.reportId);
+        const report = await getReportById(rid, request.authenticatedUser!.id);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.json(report);
+      } catch (error) {
+        if (error instanceof StudentModuleError) {
+          response.status(error.status).json({ error: error.message, code: error.code });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    "/:reportId/status",
+    requireSameOrigin,
+    requireReportsPermission("reports:manage"),
+    async (request: Request, response: Response, next: NextFunction) => {
+      try {
+        const rid = paramValue(request.params.reportId);
+        const parsed = reportStatusSchema.safeParse(request.body);
+        if (!parsed.success) {
+          response.status(400).json({ error: "Invalid report status." });
+          return;
+        }
+        const report = await updateReportStatus(
+          rid,
+          parsed.data.status,
+          request.authenticatedUser!.id,
+        );
+        response.setHeader("Cache-Control", "private, no-store");
+        response.json(report);
+      } catch (error) {
+        if (error instanceof StudentModuleError) {
+          response.status(error.status).json({ error: error.message, code: error.code });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/:reportId/comments",
+    requireSameOrigin,
+    requireReportsPermission("reports:manage"),
+    async (request: Request, response: Response, next: NextFunction) => {
+      try {
+        const parsed = reportCommentSchema.safeParse(request.body);
+        if (!parsed.success) {
+          response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid comment." });
+          return;
+        }
+        const comment = await addComment(
+          paramValue(request.params.reportId),
+          request.authenticatedUser!.id,
+          parsed.data.text,
+        );
+        response.setHeader("Cache-Control", "private, no-store");
+        response.json(comment);
+      } catch (error) {
+        if (error instanceof StudentModuleError) {
+          response.status(error.status).json({ error: error.message, code: error.code });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    "/:reportId/assign",
+    requireSameOrigin,
+    requireReportsPermission("reports:manage"),
+    async (request: Request, response: Response, next: NextFunction) => {
+      try {
+        const rid = paramValue(request.params.reportId);
+        const parsed = reportAssignSchema.safeParse(request.body);
+        if (!parsed.success) {
+          response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid assignee." });
+          return;
+        }
+        const report = await assignExecutive(
+          rid,
+          parsed.data.executiveId,
+          request.authenticatedUser!.id,
+        );
+        response.setHeader("Cache-Control", "private, no-store");
+        response.json(report);
+      } catch (error) {
+        if (error instanceof StudentModuleError) {
+          response.status(error.status).json({ error: error.message, code: error.code });
+          return;
+        }
+        next(error);
+      }
+    },
+  );
+
   // ==========================================
   // REPORT ANSWERS / SUBMISSION DATA
   // ==========================================
 
-  // Router-level session middleware is intentionally not applied here
-// so that public report submission at /api/reports works without authentication.
-// Authentication is handled per-route via requireReportsPermission below.
   router.post(
     "/:reportId/answers",
+    requireSameOrigin,
     requireReportsPermission("reports:manage"),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
-        const body = request.body as Array<{ fieldId: string; value: string }>;
-        const answers = body || [];
+        const parsed = reportAnswersSchema.safeParse(request.body ?? []);
+        if (!parsed.success) {
+          response.status(400).json({ error: "Invalid report answers payload." });
+          return;
+        }
         const result = await saveReportAnswers(
-          request.params.reportId as string,
+          paramValue(request.params.reportId),
           request.authenticatedUser!.id,
-          answers,
+          parsed.data,
         );
         response.setHeader("Cache-Control", "private, no-store");
         response.json(result);
@@ -415,8 +528,9 @@ export function createReportRouter({
             : [request.query.fieldIds as string];
         }
         const answers = await getReportAnswers(
-          request.params.reportId as string,
+          paramValue(request.params.reportId),
           fieldIds,
+          request.authenticatedUser!.id,
         );
         response.setHeader("Cache-Control", "private, no-store");
         response.json({ answers });
@@ -436,11 +550,13 @@ export function createReportRouter({
 
   router.post(
     "/:reportId/attachments",
+    requireSameOrigin,
     requireReportsPermission("reports:manage"),
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const attachments = await getReportAttachments(
-          request.params.reportId as string,
+          paramValue(request.params.reportId),
+          request.authenticatedUser!.id,
         );
 
         response.status(201).json({ attachment: attachments[0] || null });
@@ -460,7 +576,8 @@ export function createReportRouter({
     async (request: Request, response: Response, next: NextFunction) => {
       try {
         const attachments = await getReportAttachments(
-          request.params.reportId as string,
+          paramValue(request.params.reportId),
+          request.authenticatedUser!.id,
         );
         response.setHeader("Cache-Control", "private, no-store");
         response.json({ attachments });

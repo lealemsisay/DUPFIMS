@@ -11,10 +11,10 @@ export type AppSession = {
     name: string;
     mustChangePassword: boolean;
     customFieldsPending: boolean;
-    roles: string[];
-    permissions: string[];
     hasPhoto?: boolean;
     photoUpdatedAt?: string | null;
+    roles: string[];
+    permissions: string[];
   };
 };
 

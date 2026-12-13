@@ -8,6 +8,7 @@ declare module "express-serve-static-core" {
       email: string | null;
       fullName: string;
       mustChangePassword: boolean;
+      photoUpdatedAt: Date | null;
       roles: Array<{
         name: string;
         permissions: string[];

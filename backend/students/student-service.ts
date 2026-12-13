@@ -21,6 +21,7 @@ import {
   type StudentQuery,
   type UpdateStudentInput,
 } from "./student-validation";
+import { pfExecutiveRoleNames } from "../messaging/messaging-service";
 
 const exclusiveImportRoles = new Set([
   "Peace Forum President",
@@ -211,6 +212,166 @@ export async function listStudents(actorId: string, query: StudentQuery) {
     pageSize: query.pageSize,
     pageCount: Math.max(1, Math.ceil(total / query.pageSize)),
   };
+}
+
+export async function listPeaceForumMembers(
+  actorId: string,
+  filters: { search?: string; campusId?: string },
+) {
+  const actor = await getStudentActor(actorId);
+  requireStudentPermission(actor, "student:read");
+
+  const search = optional(filters.search)?.toLowerCase() ?? "";
+  const campusId = optional(filters.campusId);
+  const canReadContact = actor.permissions.has("profile:contact:read");
+  const canViewDirectoryProfilePhoto =
+    actor.roles.has("System Administrator") ||
+    actor.roles.has("University President") ||
+    actor.roles.has("President's Office Chairman") ||
+    actor.roles.has("Peace Forum President");
+
+  const users = await prisma.user.findMany({
+    where: {
+      status: "ACTIVE",
+      roles: {
+        some: { role: { name: { in: [...pfExecutiveRoleNames] } } },
+        none: { role: { name: "System Administrator" } },
+      },
+    },
+    select: {
+      id: true,
+      username: true,
+      fullName: true,
+      email: true,
+      phoneNumber: true,
+      status: true,
+      profilePhotoUpdatedAt: true,
+      roles: {
+        select: {
+          role: { select: { name: true } },
+        },
+      },
+      campuses: {
+        select: {
+          isPrimary: true,
+          campus: { select: { id: true, name: true, code: true } },
+        },
+      },
+      organizationalUnits: {
+        select: {
+          organizationalUnit: { select: { id: true, name: true } },
+        },
+      },
+      studentRecords: {
+        select: {
+          id: true,
+          studentId: true,
+          department: true,
+          program: true,
+          phoneNumber: true,
+          block: true,
+          dormitory: true,
+          room: true,
+          campus: { select: { id: true, name: true, code: true } },
+        },
+      },
+    },
+    orderBy: { fullName: "asc" },
+    take: 500,
+  });
+
+  const members = users
+    .filter((user) => !user.roles.some(({ role }) => role.name === "System Administrator"))
+    .map((user) => {
+      const studentRecord = user.studentRecords[0] ?? null;
+      const campuses =
+        user.campuses.length > 0
+          ? user.campuses.map(({ campus, isPrimary }) => ({ ...campus, isPrimary }))
+          : studentRecord?.campus
+            ? [{ ...studentRecord.campus, isPrimary: true }]
+            : [];
+      const roles = user.roles.map(({ role }) => role.name);
+      const units = user.organizationalUnits.map(({ organizationalUnit }) => organizationalUnit.name);
+      const allowContact = canReadContact || user.id === actor.id;
+      const hasPhoto = Boolean(user.profilePhotoUpdatedAt);
+      return {
+        id: user.id,
+        username: user.username,
+        fullName: user.fullName,
+        status: user.status,
+        hasPhoto,
+        photoUrl: hasPhoto ? `/api/students/members/${user.id}/photo` : null,
+        canViewDirectProfile: canViewDirectoryProfilePhoto || user.id === actor.id,
+        photoUpdatedAt: user.profilePhotoUpdatedAt?.toISOString() ?? null,
+        roles,
+        position: units.length > 0 ? units.join(", ") : roles.join(", "),
+        organizationalUnits: units,
+        campuses,
+        studentRecordId: studentRecord?.id ?? null,
+        studentId: studentRecord?.studentId ?? null,
+        department: studentRecord?.department ?? null,
+        program: studentRecord?.program ?? null,
+        block: studentRecord?.block ?? null,
+        dormitory: studentRecord?.dormitory ?? null,
+        room: studentRecord?.room ?? null,
+        email: allowContact ? user.email : null,
+        phoneNumber: allowContact ? (user.phoneNumber ?? studentRecord?.phoneNumber ?? null) : null,
+        contactsVisible: allowContact,
+      };
+    })
+    .filter((member) => {
+      if (campusId && !member.campuses.some((campus) => campus.id === campusId)) {
+        return false;
+      }
+      if (!search) return true;
+      const haystack = [
+        member.fullName,
+        member.username,
+        member.studentId ?? "",
+        member.position,
+        member.department ?? "",
+        member.block ?? "",
+        member.dormitory ?? "",
+        ...member.roles,
+        ...member.campuses.map((campus) => `${campus.name} ${campus.code}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(search);
+    });
+
+  return {
+    members,
+    total: members.length,
+    canViewContacts: canReadContact,
+  };
+}
+
+export async function getPeaceForumMemberPhoto(actorId: string, memberUserId: string) {
+  const actor = await getStudentActor(actorId);
+  requireStudentPermission(actor, "student:read");
+
+  const member = await prisma.user.findFirst({
+    where: {
+      id: memberUserId,
+      status: "ACTIVE",
+      roles: {
+        some: { role: { name: { in: [...pfExecutiveRoleNames] } } },
+        none: { role: { name: "System Administrator" } },
+      },
+    },
+    select: {
+      profilePhoto: true,
+      profilePhotoMimeType: true,
+      profilePhotoUpdatedAt: true,
+    },
+  });
+
+  if (!member?.profilePhoto || !member.profilePhotoMimeType) {
+    throw new StudentModuleError("Member profile photo not found.", 404, "MEMBER_PHOTO_NOT_FOUND");
+  }
+
+  return member;
 }
 
 export async function getStudent(actorId: string, identifier: string) {

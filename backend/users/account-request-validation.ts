@@ -2,7 +2,10 @@ import { z } from "zod";
 
 const nullableText = (max: number) =>
   z.preprocess(
-    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    (value) =>
+      value === undefined || (typeof value === "string" && value.trim() === "")
+        ? null
+        : value,
     z.string().trim().max(max).nullable(),
   );
 

@@ -273,6 +273,16 @@ export async function addComment(
   executiveId: string,
   text: string,
 ) {
+  const actor = await getStudentActor(executiveId);
+  const existing = await prisma.publicReport.findUnique({
+    where: { id: reportId },
+    select: { id: true, campusId: true },
+  });
+  if (!existing) {
+    throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+  }
+  assertReportCampusAccess(actor, existing.campusId);
+
   await prisma.notification.create({
     data: {
       recipientId: executiveId,
@@ -289,6 +299,16 @@ export async function assignExecutive(
   executiveId: string,
   actorId: string,
 ) {
+  const actor = await getStudentActor(actorId);
+  const existing = await prisma.publicReport.findUnique({
+    where: { id: reportId },
+    select: { id: true, campusId: true },
+  });
+  if (!existing) {
+    throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+  }
+  assertReportCampusAccess(actor, existing.campusId);
+
   const report = await prisma.publicReport.update({
     where: { id: reportId } as any,
     data: {} as any,
@@ -305,6 +325,7 @@ export async function assignExecutive(
   await prisma.auditLog.create({
     data: {
       actorId,
+      campusId: existing.campusId ?? null,
       action: "REPORT_ASSIGNED",
       entityType: "PublicReport",
       entityId: reportId,
@@ -376,11 +397,21 @@ export async function getActiveReportFields() {
 
 export async function saveReportAnswers(
   reportId: string,
-  studentId: string,
+  actorId: string,
   answers: Array<{ fieldId: string; value: string }>,
 ) {
+  const actor = await getStudentActor(actorId);
+  const existing = await prisma.publicReport.findUnique({
+    where: { id: reportId },
+    select: { id: true, campusId: true },
+  });
+  if (!existing) {
+    throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+  }
+  assertReportCampusAccess(actor, existing.campusId);
+
   await prisma.reportAnswer.deleteMany({
-    where: { reportId, studentId },
+    where: { reportId, studentId: actorId },
   });
 
   for (const answer of answers) {
@@ -388,7 +419,7 @@ export async function saveReportAnswers(
       data: {
         reportId,
         fieldId: answer.fieldId,
-        studentId,
+        studentId: actorId,
         value: answer.value,
       },
     });
@@ -400,7 +431,19 @@ export async function saveReportAnswers(
 export async function getReportAnswers(
   reportId: string,
   fieldIds?: string | string[] | undefined,
+  actorId?: string,
 ) {
+  if (actorId) {
+    const actor = await getStudentActor(actorId);
+    const existing = await prisma.publicReport.findUnique({
+      where: { id: reportId },
+      select: { id: true, campusId: true },
+    });
+    if (!existing) {
+      throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+    }
+    assertReportCampusAccess(actor, existing.campusId);
+  }
   const where: any = { reportId };
   if (fieldIds && fieldIds.length > 0) {
     where.fieldId = { in: fieldIds };
@@ -413,7 +456,18 @@ export async function getReportAnswers(
   });
 }
 
-export async function getReportAttachments(reportId: string) {
+export async function getReportAttachments(reportId: string, actorId?: string) {
+  if (actorId) {
+    const actor = await getStudentActor(actorId);
+    const existing = await prisma.publicReport.findUnique({
+      where: { id: reportId },
+      select: { id: true, campusId: true },
+    });
+    if (!existing) {
+      throw new StudentModuleError("Report not found.", 404, "REPORT_NOT_FOUND");
+    }
+    assertReportCampusAccess(actor, existing.campusId);
+  }
   return prisma.reportAttachment.findMany({
     where: { reportId },
     orderBy: { createdAt: "desc" },

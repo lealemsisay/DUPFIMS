@@ -1,4 +1,4 @@
-﻿import { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import {
   enqueueNotification,
@@ -82,11 +82,11 @@ function assertNoDuplicateAccount(
   }
 }
 
-async function findActiveUniversityPresident(transaction: Prisma.TransactionClient) {
+async function findActiveChairman(transaction: Prisma.TransactionClient) {
   return transaction.user.findFirst({
     where: {
       status: "ACTIVE",
-      roles: { some: { role: { name: "University President" } } },
+      roles: { some: { role: { name: "President's Office Chairman" } } },
     },
     select: { id: true },
   });
@@ -105,7 +105,7 @@ export async function createAccountRequest(
   const createdRequest = await prisma
     .$transaction(
       async (transaction) => {
-        const [existingUser, existingRequest, president] = await Promise.all([
+        const [existingUser, existingRequest, chairman] = await Promise.all([
           transaction.user.findFirst({
             where: {
               OR: [
@@ -125,13 +125,13 @@ export async function createAccountRequest(
             },
             select: { id: true },
           }),
-          findActiveUniversityPresident(transaction),
+          findActiveChairman(transaction),
         ]);
         assertNoDuplicateAccount(existingUser, existingRequest);
 
         // Phase 1A: a real PENDING_AUTHORIZATION account is stored immediately
         // with passwordHash on User, without roles, campus, org-unit, exclusiveKey,
-        // or VP position. Those are finalized only upon University President authorization.
+        // or VP position. Those are finalized only upon Chairman authorization.
         const pendingUser = await transaction.user.create({
           data: {
             username: input.username,
@@ -145,7 +145,17 @@ export async function createAccountRequest(
           select: { id: true },
         });
 
-        const submitReason = "Submitted for University President approval.";
+        const targetRoleRow = await transaction.role.findUnique({
+          where: { id: input.roleId },
+          select: { name: true },
+        });
+        const isUniversityVpRequest = targetRoleRow?.name === "University Vice President";
+        const approverRecipientId = isUniversityVpRequest
+          ? await getUniversityPresidentId(transaction)
+          : chairman?.id;
+        const submitReason = isUniversityVpRequest
+          ? "Submitted for University President approval."
+          : "Submitted for President's Office Chairman approval.";
         const now = new Date();
         const request = await transaction.userAccountRequest.create({
           data: {
@@ -173,10 +183,10 @@ export async function createAccountRequest(
           select: requestSelect,
         });
 
-        if (president) {
+        if (approverRecipientId) {
           await enqueueNotification(transaction, {
-            dedupeKey: `account-request:${request.id}:submitted:${president.id}`,
-            recipientId: president.id,
+            dedupeKey: `account-request:${request.id}:submitted:${approverRecipientId}`,
+            recipientId: approverRecipientId,
             title: "Account request awaiting approval",
             message: `${request.fullName} requested an account as ${request.role.name}.`,
           });
@@ -224,11 +234,30 @@ export async function createAccountRequest(
 
 export async function listAccountRequests(input: {
   requesterId?: string;
+  approverScope?: "UNIVERSITY_VICE_PRESIDENT" | "PEACE_FORUM" | null;
   status?: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "RETURNED_FOR_CORRECTION";
 }) {
+  const scopeFilter: Prisma.UserAccountRequestWhereInput =
+    input.approverScope === "UNIVERSITY_VICE_PRESIDENT"
+      ? {
+          OR: [
+            { role: { name: "University Vice President" } },
+            ...(input.requesterId ? [{ requesterId: input.requesterId }] : []),
+          ],
+        }
+      : input.approverScope === "PEACE_FORUM"
+        ? {
+            OR: [
+              { role: { name: { not: "University Vice President" } } },
+              ...(input.requesterId ? [{ requesterId: input.requesterId }] : []),
+            ],
+          }
+        : input.requesterId
+          ? { requesterId: input.requesterId }
+          : {};
   return prisma.userAccountRequest.findMany({
     where: {
-      ...(input.requesterId ? { requesterId: input.requesterId } : {}),
+      ...scopeFilter,
       ...(input.status ? { status: input.status } : {}),
     },
     select: requestSelect,
@@ -341,17 +370,20 @@ export async function updateReturnedAccountRequest(
           });
         }
 
-        const president = await findActiveUniversityPresident(transaction);
+        const isUniversityVpRequest = updated.role.name === "University Vice President";
+        const approverRecipientId = isUniversityVpRequest
+          ? await getUniversityPresidentId(transaction)
+          : (await findActiveChairman(transaction))?.id;
         const latestDecisionId = updated.decisions.at(-1)?.id ?? now.toISOString();
         const notifyRecipients = new Set(
-          [president?.id, requesterId].filter((id): id is string => Boolean(id)),
+          [approverRecipientId, requesterId].filter((id): id is string => Boolean(id)),
         );
         for (const recipientId of notifyRecipients) {
           await enqueueNotification(transaction, {
             dedupeKey: `account-request:${requestId}:resubmitted:${latestDecisionId}:${recipientId}`,
             recipientId,
             title:
-              recipientId === president?.id
+              recipientId === approverRecipientId
                 ? "Updated account request awaiting approval"
                 : "Account request resubmitted",
             message: `${updated.fullName} resubmitted an account request as ${updated.role.name}.`,
@@ -400,15 +432,16 @@ export async function updateReturnedAccountRequest(
 
 export async function decideAccountRequest(
   requestId: string,
-  presidentId: string,
+  chairmanId: string,
   decision: "APPROVED" | "REJECTED" | "RETURNED_FOR_CORRECTION",
   reason: string,
 ) {
-  // Defence in depth: the repository itself rejects any actor who is not the
-  // active University President with users:approve. No other role,
-  // System Administrator, PF President, Chairman, or Peace Forum user can decide.
+  // Defence in depth: the repository verifies whether the actor is an active
+  // University President (for University Vice President accounts) or active
+  // President's Office Chairman (for Peace Forum and non-UVP accounts), both
+  // holding users:approve.
   const authorizer = await prisma.user.findUnique({
-    where: { id: presidentId },
+    where: { id: chairmanId },
     select: {
       status: true,
       roles: {
@@ -423,16 +456,23 @@ export async function decideAccountRequest(
       },
     },
   });
-  const authorized =
+  const isChairman =
+    authorizer?.status === "ACTIVE" &&
+    authorizer.roles.some(
+      ({ role }) =>
+        role.name === "President's Office Chairman" &&
+        role.permissions.some(({ permission }) => permission.key === "users:approve"),
+    );
+  const isUniversityPresident =
     authorizer?.status === "ACTIVE" &&
     authorizer.roles.some(
       ({ role }) =>
         role.name === "University President" &&
         role.permissions.some(({ permission }) => permission.key === "users:approve"),
     );
-  if (!authorized) {
+  if (!isChairman && !isUniversityPresident) {
     throw new AccountRequestRepositoryError(
-      "Only the University President can decide account requests.",
+      "Only the President's Office Chairman or University President can decide account requests.",
       403,
     );
   }
@@ -470,7 +510,21 @@ export async function decideAccountRequest(
         if (!request) {
           throw new AccountRequestRepositoryError("Account request not found.", 404);
         }
-        if (request.requesterId === presidentId) {
+        const isUniversityVpRequest =
+          request.role.name === "University Vice President";
+        if (isUniversityVpRequest && !isUniversityPresident) {
+          throw new AccountRequestRepositoryError(
+            "Only the University President can approve or decide University Vice President account requests.",
+            403,
+          );
+        }
+        if (!isUniversityVpRequest && !isChairman) {
+          throw new AccountRequestRepositoryError(
+            "Only the President's Office Chairman can approve or decide Peace Forum account requests.",
+            403,
+          );
+        }
+        if (request.requesterId === chairmanId) {
           throw new AccountRequestRepositoryError(
             "You cannot decide your own account request.",
             403,
@@ -628,7 +682,7 @@ export async function decideAccountRequest(
             });
             await transaction.auditLog.create({
               data: {
-                actorId: presidentId,
+                actorId: chairmanId,
                 action: "POSITION_ASSIGNED",
                 entityType: "UniversityVicePresidentPosition",
                 entityId: request.positionId,
@@ -641,7 +695,7 @@ export async function decideAccountRequest(
                   timestamp: now.toISOString(),
                   creator: request.requesterId,
                   requester: request.requesterId,
-                  approver: presidentId,
+                  approver: chairmanId,
                 },
               },
             });
@@ -657,7 +711,7 @@ export async function decideAccountRequest(
           await transaction.auditLog.createMany({
             data: [
               {
-                actorId: presidentId,
+                actorId: chairmanId,
                 action: "USER_ROLE_CHANGED",
                 entityType: "User",
                 entityId: userId,
@@ -670,12 +724,12 @@ export async function decideAccountRequest(
                   timestamp: now.toISOString(),
                   creator: request.requesterId,
                   requester: request.requesterId,
-                  approver: presidentId,
+                  approver: chairmanId,
                   requestId,
                 },
               },
               {
-                actorId: presidentId,
+                actorId: chairmanId,
                 action: "USER_ACTIVATED",
                 entityType: "User",
                 entityId: userId,
@@ -687,12 +741,12 @@ export async function decideAccountRequest(
                   timestamp: now.toISOString(),
                   creator: request.requesterId,
                   requester: request.requesterId,
-                  approver: presidentId,
+                  approver: chairmanId,
                   requestId,
                 },
               },
               {
-                actorId: presidentId,
+                actorId: chairmanId,
                 action: "USER_AUTHORIZED_ACTIVATED",
                 entityType: "User",
                 entityId: userId,
@@ -708,7 +762,7 @@ export async function decideAccountRequest(
                   timestamp: now.toISOString(),
                   creator: request.requesterId,
                   requester: request.requesterId,
-                  approver: presidentId,
+                  approver: chairmanId,
                   requestId,
                 },
               },
@@ -725,7 +779,7 @@ export async function decideAccountRequest(
           });
           await transaction.auditLog.create({
             data: {
-              actorId: presidentId,
+              actorId: chairmanId,
               action: "USER_REJECTED",
               entityType: "User",
               entityId: request.approvedUserId,
@@ -737,7 +791,7 @@ export async function decideAccountRequest(
                 timestamp: now.toISOString(),
                 creator: request.requesterId,
                 requester: request.requesterId,
-                approver: presidentId,
+                approver: chairmanId,
                 requestId,
               },
             },
@@ -762,7 +816,7 @@ export async function decideAccountRequest(
               : {}),
             decisions: {
               create: {
-                actorId: presidentId,
+                actorId: chairmanId,
                 action: decision,
                 reason,
                 previousStatus: request.status,
@@ -775,19 +829,17 @@ export async function decideAccountRequest(
 
         const decisionId = updatedRequest.decisions.at(-1)?.id ?? now.toISOString();
         if (decision === "APPROVED") {
-          const [universityPresidentId, vicePresidentIds] =
-            await Promise.all([
-              getUniversityPresidentId(transaction),
-              getVicePresidentIds(transaction),
-            ]);
+          const [universityPresidentId, activeChairmanId] = await Promise.all([
+            getUniversityPresidentId(transaction),
+            getChairmanId(transaction),
+          ]);
           const recipientIds = new Set(
-            [
-              universityPresidentId,
-              ...vicePresidentIds,
-              request.requesterId,
-            ].filter((id): id is string => Boolean(id)),
+            (isUniversityVpRequest
+              ? [universityPresidentId, request.requesterId]
+              : [activeChairmanId, request.requesterId]
+            ).filter((id): id is string => Boolean(id)),
           );
-          const message = `The request for ${request.fullName} (${request.username}) was approved. The account is active and requires a password change at first login.`;
+          const message = `The request for ${request.fullName} (${request.username}) as ${request.role.name} was approved. The account is active and requires a password change at first login.`;
 
           for (const recipientId of recipientIds) {
             await enqueueNotification(transaction, {
@@ -816,7 +868,7 @@ export async function decideAccountRequest(
 
         await transaction.auditLog.create({
           data: {
-            actorId: presidentId,
+            actorId: chairmanId,
             action: `ACCOUNT_REQUEST_${decision}`,
             entityType: "UserAccountRequest",
             entityId: requestId,
@@ -839,7 +891,7 @@ export async function decideAccountRequest(
               timestamp: now.toISOString(),
               creator: request.requesterId,
               requester: request.requesterId,
-              approver: presidentId,
+              approver: chairmanId,
             },
           },
         });
@@ -873,17 +925,15 @@ async function getUniversityPresidentId(
   return president?.id;
 }
 
-async function getVicePresidentIds(
+async function getChairmanId(
   transaction: Prisma.TransactionClient,
-): Promise<string[]> {
-  const vps = await transaction.user.findMany({
+): Promise<string | null | undefined> {
+  const chairman = await transaction.user.findFirst({
     where: {
       status: "ACTIVE",
-      roles: { some: { role: { name: "University Vice President" } } },
+      roles: { some: { role: { name: "President's Office Chairman" } } },
     },
     select: { id: true },
-    orderBy: { createdAt: "asc" },
-    take: 5,
   });
-  return vps.map((vp) => vp.id);
+  return chairman?.id;
 }

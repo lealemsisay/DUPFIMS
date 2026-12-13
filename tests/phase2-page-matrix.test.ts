@@ -67,13 +67,15 @@ test("university leadership route visibility is intentional and restricted", () 
   const chair = expectedRolePermissions["President's Office Chairman"];
   assert.equal(canAccessDashboardRoute("audit-logs", chair), true);
   assert.equal(canAccessDashboardRoute("users", chair), true);
-  assert.equal(canAccessDashboardRoute("account-approvals", chair), false);
+  assert.equal(canAccessDashboardRoute("account-approvals", chair), true);
   assert.equal(canAccessDashboardRoute("cases", chair), false);
   assert.equal(canAccessDashboardRoute("students", chair), false);
 
   const president = expectedRolePermissions["University President"];
-  assert.equal(canAccessDashboardRoute("cases", president), false);
-  assert.equal(canAccessDashboardRoute("users", president), false);
+  assert.equal(canAccessDashboardRoute("cases", president), true);
+  assert.equal(canAccessDashboardRoute("users", president), true);
+  assert.equal(canAccessDashboardRoute("campuses", president), true);
+  assert.equal(canAccessDashboardRoute("forwarded-cases", president), true);
   assert.equal(canAccessDashboardRoute("account-approvals", president), true);
   assert.equal(canAccessDashboardRoute("audit-logs", president), true);
   assert.equal(canAccessDashboardRoute("reports", president), true);

@@ -17,6 +17,7 @@ import {
 import { ProfilePhotoImage } from "./profile-photo-image";
 import { ReadableErrorAlert } from "./readable-error-alert";
 import { apiError } from "@/lib/readable-errors";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -197,6 +198,8 @@ function readFileAsBase64(file: File): Promise<AttachmentDraft> {
 }
 
 export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) {
+  const searchParams = useSearchParams();
+  const requestedConversationId = searchParams.get("conversationId");
   const [list, setList] = useState<ConversationList | null>(null);
   const [thread, setThread] = useState<ConversationThread | null>(null);
   const [loadingList, setLoadingList] = useState(true);
@@ -325,6 +328,13 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     const timer = window.setTimeout(() => void loadConversations(), 0);
     return () => window.clearTimeout(timer);
   }, [loadConversations]);
+
+  useEffect(() => {
+    if (!requestedConversationId) return;
+    if (activeThreadIdRef.current === requestedConversationId) return;
+    const timer = window.setTimeout(() => void loadThread(requestedConversationId), 0);
+    return () => window.clearTimeout(timer);
+  }, [requestedConversationId, loadThread]);
 
   useEffect(() => {
     activeThreadIdRef.current = thread?.id ?? null;

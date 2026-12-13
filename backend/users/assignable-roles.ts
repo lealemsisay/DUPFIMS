@@ -82,9 +82,6 @@ export const peaceForumExecutiveRequestRoleNames = [
 export const creatorTargetRoleNames = {
   "System Administrator": systemAdministratorProvisionableRoleNames,
   "Peace Forum President": peaceForumExecutiveRequestRoleNames,
-  Secretary: ["Peace Forum Vice President"] as const,
-  "President's Office Staff": ["Peace Forum Vice President"] as const,
-  "President's Office Chairman": peaceForumExecutiveRequestRoleNames,
 } as const;
 
 export type AccountCreatorRole = keyof typeof creatorTargetRoleNames;
@@ -113,7 +110,18 @@ export const allAccountRoleNames = [
   "System Administrator",
 ] as const;
 
-export type UserManagerRole = "System Administrator" | "Peace Forum President";
+export const nonSystemAccountRoleNames = [
+  ...peaceForumAccountRoleNames,
+  "University President",
+  "University Vice President",
+  "President's Office Chairman",
+  "President's Office Staff",
+] as const;
+
+export type UserManagerRole =
+  | "System Administrator"
+  | "Peace Forum President"
+  | "University President";
 export type UserDirectoryRole =
   | UserManagerRole
   | "Peace Forum Vice President"
@@ -122,9 +130,13 @@ export type UserDirectoryRole =
   | "University Vice President";
 
 export function managedRoleNamesFor(actorRole: UserManagerRole) {
-  return actorRole === "System Administrator"
-    ? systemAdministratorManagedRoleNames
-    : peaceForumPresidentManagedRoleNames;
+  if (actorRole === "System Administrator") {
+    return systemAdministratorManagedRoleNames;
+  }
+  if (actorRole === "University President") {
+    return nonSystemAccountRoleNames;
+  }
+  return peaceForumPresidentManagedRoleNames;
 }
 
 export function visibleRoleNamesFor(actorRole: UserDirectoryRole) {
@@ -133,6 +145,9 @@ export function visibleRoleNamesFor(actorRole: UserDirectoryRole) {
     actorRole === "President's Office Chairman"
   ) {
     return allAccountRoleNames;
+  }
+  if (actorRole === "University President") {
+    return nonSystemAccountRoleNames;
   }
   return peaceForumAccountRoleNames;
 }

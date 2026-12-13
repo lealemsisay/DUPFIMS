@@ -5,6 +5,7 @@ import {
   createCase,
   deleteCase,
   forwardCase,
+  forwardCaseToPresident,
   getCase,
   getCaseEvidence,
   listCases,
@@ -228,11 +229,17 @@ export function createCaseRouter({
     run(async (request, response) => {
       const input = forwardCaseSchema.parse(request.body);
       response.json({
-        ...(await forwardCase(
-          request.authenticatedUser!.id,
-          paramValue(request.params.caseId),
-          input,
-        )),
+        ...("recipientIds" in input
+          ? await forwardCase(
+              request.authenticatedUser!.id,
+              paramValue(request.params.caseId),
+              input,
+            )
+          : await forwardCaseToPresident(
+              request.authenticatedUser!.id,
+              paramValue(request.params.caseId),
+              input,
+            )),
       });
     }),
   );

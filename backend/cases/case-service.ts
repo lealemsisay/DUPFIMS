@@ -64,6 +64,7 @@ const caseListInclude = {
   campus: { select: { id: true, name: true, code: true } },
   createdBy: { select: { id: true, fullName: true } },
   updatedBy: { select: { id: true, fullName: true } },
+  forwardedToPresidentBy: { select: { id: true, fullName: true } },
 } satisfies Prisma.DisciplinaryCaseInclude;
 
 const caseDetailInclude = {
@@ -130,13 +131,28 @@ function comparable(value: unknown): Prisma.InputJsonValue | null {
 }
 
 function campusWhere(actor: CaseActor): Prisma.DisciplinaryCaseWhereInput {
-  return actor.campusIds === null ? {} : { campusId: { in: actor.campusIds } };
+  const scope = actor.campusIds === null ? {} : { campusId: { in: actor.campusIds } };
+  if (actor.roles.has("University President") && !actor.permissions.has("case:manage")) {
+    return {
+      ...scope,
+      forwardedToPresidentAt: { not: null },
+    };
+  }
+  return scope;
 }
 
-/** Read visibility is PF-wide; management keeps campus scope. */
+/** Read visibility is PF-wide; management keeps campus scope. University President only sees forwarded cases. */
 function readCampusWhere(actor: CaseActor): Prisma.DisciplinaryCaseWhereInput {
   const filter = caseReadCampusFilter(actor);
-  return "campusId" in filter ? (filter as Prisma.DisciplinaryCaseWhereInput) : {};
+  const scope: Prisma.DisciplinaryCaseWhereInput =
+    "campusId" in filter ? (filter as Prisma.DisciplinaryCaseWhereInput) : {};
+  if (actor.roles.has("University President") && !actor.permissions.has("case:manage")) {
+    return {
+      ...scope,
+      forwardedToPresidentAt: { not: null },
+    };
+  }
+  return scope;
 }
 
 function serializeCaseStudent(record: CaseRecord) {
@@ -185,6 +201,9 @@ function serializeCase(record: CaseRecord) {
     reopenReason: record.reopenReason,
     assignedAt: record.assignedAt?.toISOString() ?? null,
     resolvedAt: record.resolvedAt?.toISOString() ?? null,
+    forwardedToPresidentAt: record.forwardedToPresidentAt?.toISOString() ?? null,
+    forwardedToPresidentBy: record.forwardedToPresidentBy ?? null,
+    forwardReason: record.forwardReason ?? null,
     student: serializeCaseStudent(record),
     studentLinked: Boolean(record.student),
     campus: record.campus,
@@ -1202,6 +1221,89 @@ async function requirePeaceForumPresident(actor: CaseActor) {
   }
 }
 
+export async function forwardCaseToPresident(
+  actorId: string,
+  caseId: string,
+  input: { reason: string },
+) {
+  const actor = await getCaseActor(actorId);
+  requireCasePermission(actor, "case:manage");
+  await requirePeaceForumPresident(actor);
+
+  const record = await prisma.disciplinaryCase.findFirst({
+    where: { id: caseId, deletedAt: null },
+    select: {
+      id: true,
+      caseNumber: true,
+      campusId: true,
+      studentName: true,
+      student: { select: { fullName: true } },
+    },
+  });
+  if (!record) {
+    throw new CaseModuleError("Disciplinary case not found.", 404, "CASE_NOT_FOUND");
+  }
+
+  const cleanReason = input.reason.trim();
+  const forwardedAt = new Date();
+  const studentDisplayName = record.student?.fullName ?? record.studentName ?? "student";
+
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.disciplinaryCase.update({
+      where: { id: record.id },
+      data: {
+        forwardedToPresidentAt: forwardedAt,
+        forwardedToPresidentById: actor.id,
+        forwardReason: cleanReason,
+        updatedById: actor.id,
+      },
+    });
+    await recordHistory(tx, {
+      caseId: record.id,
+      campusId: record.campusId,
+      caseNumber: record.caseNumber,
+      actorId: actor.id,
+      action: "FORWARDED_TO_PRESIDENT",
+      detail: {
+        caseNumber: record.caseNumber,
+        reason: cleanReason,
+      },
+    });
+    const universityPresident = await tx.user.findFirst({
+      where: {
+        status: "ACTIVE",
+        roles: { some: { role: { name: "University President" } } },
+      },
+      select: { id: true },
+    });
+    const forwardedIds: string[] = [];
+    if (universityPresident) {
+      forwardedIds.push(universityPresident.id);
+      await tx.caseForward.upsert({
+        where: { caseId_recipientId: { caseId: record.id, recipientId: universityPresident.id } },
+        update: { forwardedById: actor.id, note: cleanReason, readAt: null, createdAt: forwardedAt },
+        create: { caseId: record.id, forwardedById: actor.id, recipientId: universityPresident.id, note: cleanReason },
+      });
+      await enqueueNotification(tx, {
+        dedupeKey: `case:${record.id}:forwarded-up:${forwardedAt.getTime()}`,
+        recipientId: universityPresident.id,
+        title: "Disciplinary case forwarded to University President",
+        message: `Case ${record.caseNumber} (${studentDisplayName}) was forwarded: ${cleanReason}`,
+      });
+    }
+    const detailRecord = await tx.disciplinaryCase.findUniqueOrThrow({
+      where: { id: record.id },
+      include: caseDetailInclude,
+    });
+    return {
+      case: serializeCaseDetail(detailRecord),
+      forwarded: forwardedIds,
+    };
+  });
+  await processNotificationOutbox();
+  return result;
+}
+
 export async function listForwardRecipients(actorId: string) {
   const actor = await getCaseActor(actorId);
   requireCasePermission(actor, "case:manage");
@@ -1262,7 +1364,11 @@ export async function forwardCase(
       status: "ACTIVE",
       roles: { some: { role: { name: { in: [...forwardRecipientRoleNames] } } } },
     },
-    select: { id: true, fullName: true },
+    select: {
+      id: true,
+      fullName: true,
+      roles: { select: { role: { select: { name: true } } } },
+    },
   });
   if (recipients.length !== recipientIds.length) {
     throw new CaseModuleError(
@@ -1273,15 +1379,30 @@ export async function forwardCase(
   }
 
   const note = input.note?.trim() || null;
-  await prisma.$transaction(async (tx) => {
+  const includesPresident = recipients.some((recipient) =>
+    recipient.roles.some(({ role }) => role.name === "University President"),
+  );
+  const forwardedAt = new Date();
+  const detail = await prisma.$transaction(async (tx) => {
+    if (includesPresident) {
+      await tx.disciplinaryCase.update({
+        where: { id: caseId },
+        data: {
+          forwardedToPresidentAt: forwardedAt,
+          forwardedToPresidentById: actorId,
+          forwardReason: note ?? "Forwarded to University President.",
+          updatedById: actorId,
+        },
+      });
+    }
     for (const recipient of recipients) {
       await tx.caseForward.upsert({
         where: { caseId_recipientId: { caseId, recipientId: recipient.id } },
-        update: { forwardedById: actorId, note, readAt: null, createdAt: new Date() },
+        update: { forwardedById: actorId, note, readAt: null, createdAt: forwardedAt },
         create: { caseId, forwardedById: actorId, recipientId: recipient.id, note },
       });
       await enqueueNotification(tx, {
-        dedupeKey: `case-forward:${caseId}:${recipient.id}:${new Date().toISOString()}`,
+        dedupeKey: `case-forward:${caseId}:${recipient.id}:${forwardedAt.toISOString()}`,
         recipientId: recipient.id,
         title: "Disciplinary case forwarded",
         message: `Case ${record.caseNumber} was forwarded to you by the Peace Forum President.`,
@@ -1295,10 +1416,15 @@ export async function forwardCase(
       action: "CASE_FORWARDED",
       detail: { recipients: recipients.map(({ id }) => id), note },
     });
+    const detailRecord = await tx.disciplinaryCase.findUniqueOrThrow({
+      where: { id: caseId },
+      include: caseDetailInclude,
+    });
+    return serializeCaseDetail(detailRecord);
   });
   await processNotificationOutbox();
 
-  return { forwarded: recipients.map(({ id }) => id) };
+  return { forwarded: recipients.map(({ id }) => id), case: detail };
 }
 
 export async function listForwardedCases(actorId: string) {

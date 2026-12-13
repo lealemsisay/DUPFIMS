@@ -7,5 +7,6 @@ export function hashPassword(password: string) {
 }
 
 export function verifyPassword(password: string, passwordHash: string) {
+  if (!passwordHash) return Promise.resolve(false);
   return bcrypt.compare(password, passwordHash);
 }

@@ -128,7 +128,8 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
     const mayManageUsers = roles.some(
       ({ name, permissions }) =>
         (name === "System Administrator" ||
-          name === "Peace Forum President") &&
+          name === "Peace Forum President" ||
+          name === "University President") &&
         permissions.includes("users:manage"),
     );
     const mayCreateAccount =
@@ -136,13 +137,8 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
       request.path === "/" &&
       roles.some(
         ({ name, permissions }) =>
-          [
-            "System Administrator",
-            "Peace Forum President",
-            "Secretary",
-            "President's Office Staff",
-            "President's Office Chairman",
-          ].includes(name) && permissions.includes("users:request"),
+          ["System Administrator", "Peace Forum President"].includes(name) &&
+          permissions.includes("users:request"),
       );
     if (!(mayManageUsers || mayCreateAccount)) {
       response.status(403).json({ error: "You are not authorized to manage users." });

@@ -1,10 +1,14 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { prisma } from "../prisma";
 
 export const AUDIT_RETENTION_MONTHS = 12;
 export const AUDIT_ARCHIVE_DIR = process.env.AUDIT_ARCHIVE_DIR ?? join(process.cwd(), "data", "audit-archives");
+
+function resolveArchiveBaseDir() {
+  return resolve(process.env.AUDIT_ARCHIVE_DIR ?? AUDIT_ARCHIVE_DIR);
+}
 
 function encryptionKey() {
   const secret = process.env.AUDIT_ARCHIVE_KEY;
@@ -21,6 +25,9 @@ function encrypt(plaintext: string) {
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
 }
 function retentionCutoff(months = AUDIT_RETENTION_MONTHS) {
+  if (!Number.isInteger(months) || months < 1 || months > 120) {
+    throw new Error("Retention months must be an integer between 1 and 120.");
+  }
   const cutoff = new Date(); cutoff.setMonth(cutoff.getMonth() - months); return cutoff;
 }
 
@@ -32,9 +39,13 @@ export async function archiveAuditLogsOlderThanMonths(months = AUDIT_RETENTION_M
   const payload = safeJson({ version: 1, encrypted: true, exportedAt: new Date().toISOString(), retentionMonths: months, logs: rows });
   const bytes = encrypt(payload);
   const checksum = createHash("sha256").update(bytes).digest("hex");
-  await mkdir(AUDIT_ARCHIVE_DIR, { recursive: true, mode: 0o700 });
+  const baseDir = resolveArchiveBaseDir();
+  await mkdir(baseDir, { recursive: true, mode: 0o700 });
   const fileName = `audit-${new Date().toISOString().replace(/[:.]/g, "-")}-${checksum.slice(0, 12)}.enc`;
-  const archivePath = join(AUDIT_ARCHIVE_DIR, fileName);
+  const archivePath = resolve(baseDir, fileName);
+  if (!archivePath.startsWith(baseDir + sep)) {
+    throw new Error("Resolved audit archive path escapes the configured archive directory.");
+  }
   await writeFile(archivePath, bytes, { mode: 0o600, flag: "wx" });
 
   await prisma.auditLog.create({ data: { actorId: actorId ?? null, action: "AUDIT_LOGS_ARCHIVED", entityType: "AuditLog", detail: { count: rows.length, cutoff: cutoff.toISOString(), checksum, encrypted: true, algorithm: "aes-256-gcm", archivePath, deleted: false } } });
