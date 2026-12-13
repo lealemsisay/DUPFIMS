@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Download,
   FileX2,
   Paperclip,
   Plus,
@@ -15,6 +16,7 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { CaseExportDialog, type CaseExportScope } from "./case-export-controls";
 import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
 import { RowActionMenu } from "./row-action-menu";
 
@@ -231,6 +233,12 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   // Form state
   const [formOpen, setFormOpen] = useState(false);
 
+  // Export & selection state
+  const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportInitialScope, setExportInitialScope] = useState<CaseExportScope>("all");
+  const [exportInitialCaseId, setExportInitialCaseId] = useState<string | undefined>(undefined);
+
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const requestSeq = useRef(0);
 
@@ -319,6 +327,30 @@ export function CasesList({ canManage }: { canManage: boolean }) {
   }
 
   const hasFilters = !!(search || campusId || status || department || caseType || incidentFrom || incidentTo);
+
+  const allLoadedSelected =
+    cases.length > 0 && cases.every((item) => selectedCaseIds.includes(item.id));
+
+  function toggleSelectAllLoaded() {
+    if (allLoadedSelected) {
+      const loadedIds = new Set(cases.map((item) => item.id));
+      setSelectedCaseIds((current) => current.filter((id) => !loadedIds.has(id)));
+    } else {
+      setSelectedCaseIds((current) => [...new Set([...current, ...cases.map((item) => item.id)])]);
+    }
+  }
+
+  function toggleCaseSelection(id: string) {
+    setSelectedCaseIds((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  }
+
+  function openExportDialog(scope?: CaseExportScope, targetCaseId?: string) {
+    setExportInitialScope(scope ?? (selectedCaseIds.length === 1 ? "single" : selectedCaseIds.length > 1 ? "selected" : "all"));
+    setExportInitialCaseId(targetCaseId);
+    setExportOpen(true);
+  }
 
   return (
     <div>
@@ -512,12 +544,26 @@ export function CasesList({ canManage }: { canManage: boolean }) {
             <RefreshCw size={14} />
           </button>
 
+          {/* Export cases button */}
+          <button
+            type="button"
+            className="user-secondary-button no-print"
+            onClick={() => openExportDialog()}
+            style={{ fontSize: 12.5, minHeight: 34, whiteSpace: "nowrap", flexShrink: 0 }}
+          >
+            <Download size={14} aria-hidden="true" />
+            {selectedCaseIds.length > 0
+              ? `Export (${selectedCaseIds.length})`
+              : "Export Cases"}
+          </button>
+
           {/* Register case button */}
           {canManage && (
             <button
               type="button"
               className="user-primary-button"
               onClick={() => setFormOpen((o) => !o)}
+              style={{ whiteSpace: "nowrap", flexShrink: 0 }}
             >
               <Plus size={15} />
               {formOpen ? "Cancel" : "Register Case"}
@@ -556,11 +602,61 @@ export function CasesList({ canManage }: { canManage: boolean }) {
         />
       )}
 
+      {/* ── Contextual selection bar ── */}
+      {selectedCaseIds.length > 0 && (
+        <div className="case-selection-bar no-print" role="region" aria-label="Selected cases actions">
+          <div className="case-selection-bar-info">
+            <strong>
+              {selectedCaseIds.length} {selectedCaseIds.length === 1 ? "case" : "cases"} selected
+            </strong>
+            <button
+              type="button"
+              className="case-selection-clear"
+              onClick={() => setSelectedCaseIds([])}
+            >
+              Clear selection
+            </button>
+          </div>
+          <div className="case-selection-bar-actions">
+            {selectedCaseIds.length === 1 ? (
+              <button
+                type="button"
+                className="user-primary-button"
+                style={{ minHeight: 34, padding: "6px 12px", fontSize: 12.5, whiteSpace: "nowrap", flexShrink: 0 }}
+                onClick={() => openExportDialog("single", selectedCaseIds[0])}
+              >
+                <Download size={14} aria-hidden="true" />
+                Export Individual Case
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="user-primary-button"
+                style={{ minHeight: 34, padding: "6px 12px", fontSize: 12.5, whiteSpace: "nowrap", flexShrink: 0 }}
+                onClick={() => openExportDialog("selected")}
+              >
+                <Download size={14} aria-hidden="true" />
+                Export Selected ({selectedCaseIds.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── Table ── */}
       <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 5, background: "#fff" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, fontFamily: "Arial, Helvetica, sans-serif" }}>
           <thead>
             <tr style={{ background: "#f7faf8", borderBottom: "2px solid var(--line)" }}>
+              <th className="no-print" style={{ padding: "10px 8px 10px 12px", textAlign: "center", width: 34 }}>
+                <input
+                  type="checkbox"
+                  aria-label="Select all loaded cases for export"
+                  checked={allLoadedSelected}
+                  onChange={toggleSelectAllLoaded}
+                  style={{ accentColor: "var(--du-green)", cursor: "pointer" }}
+                />
+              </th>
               {/* Full Name */}
               <th
                 style={{ padding: "10px 12px", textAlign: "left", fontWeight: 600, fontSize: 12, color: "#344a40", cursor: "pointer", whiteSpace: "nowrap" }}
@@ -601,23 +697,23 @@ export function CasesList({ canManage }: { canManage: boolean }) {
               >
                 Status <SortIcon col="status" sort={sort} dir={dir} />
               </th>
-              <th style={{ padding: "10px 12px", textAlign: "center", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Actions</th>
+              <th className="no-print" style={{ padding: "10px 12px", textAlign: "center", fontWeight: 600, fontSize: 12, color: "#344a40", whiteSpace: "nowrap" }}>Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               Array.from({ length: 5 }).map((_, i) => (
                 <tr key={i} style={{ borderBottom: "1px solid var(--line)" }}>
-                  {Array.from({ length: 11 }).map((__, j) => (
+                  {Array.from({ length: 12 }).map((__, j) => (
                     <td key={j} style={{ padding: "12px 12px" }}>
-                      <div style={{ height: 14, background: "#f0f0f0", borderRadius: 3, width: j === 3 ? "80%" : "60%", animation: "pulse 1.5s infinite" }} />
+                      <div style={{ height: 14, background: "#f0f0f0", borderRadius: 3, width: j === 4 ? "80%" : "60%", animation: "pulse 1.5s infinite" }} />
                     </td>
                   ))}
                 </tr>
               ))
             ) : cases.length === 0 ? (
               <tr>
-                <td colSpan={11} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
+                <td colSpan={12} style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
                     <FileX2 size={36} style={{ opacity: 0.3 }} />
                     <span style={{ fontSize: 14 }}>
@@ -635,10 +731,22 @@ export function CasesList({ canManage }: { canManage: boolean }) {
               cases.map((c) => (
                 <tr
                   key={c.id}
-                  style={{ borderBottom: "1px solid var(--line)" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f9fbf9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "")}
+                  style={{
+                    borderBottom: "1px solid var(--line)",
+                    background: selectedCaseIds.includes(c.id) ? "#f1f8f4" : undefined,
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = selectedCaseIds.includes(c.id) ? "#eaf5ee" : "#f9fbf9")}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = selectedCaseIds.includes(c.id) ? "#f1f8f4" : "")}
                 >
+                  <td className="no-print" style={{ padding: "10px 8px 10px 12px", textAlign: "center" }}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select case ${c.caseNumber} for export`}
+                      checked={selectedCaseIds.includes(c.id)}
+                      onChange={() => toggleCaseSelection(c.id)}
+                      style={{ accentColor: "var(--du-green)", cursor: "pointer" }}
+                    />
+                  </td>
                   <td style={{ padding: "10px 12px", fontWeight: 500, color: "#263d35" }}>{c.student.fullName}</td>
                   <td style={{ padding: "10px 12px", fontFamily: "monospace", fontSize: 12, color: "#263d35" }}>{c.student.studentId}</td>
                   <td style={{ padding: "10px 12px", color: "var(--muted)", whiteSpace: "nowrap" }}>{c.student.phoneNumber ?? "—"}</td>
@@ -665,13 +773,17 @@ export function CasesList({ canManage }: { canManage: boolean }) {
                   <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
                     <StatusBadge status={c.status} />
                   </td>
-                  <td style={{ padding: "10px 12px", textAlign: "center" }}>
+                  <td className="no-print" style={{ padding: "10px 12px", textAlign: "center" }}>
                     <RowActionMenu
                       label={c.caseNumber}
                       actions={[
                         {
                           label: "View Details",
                           onSelect: () => router.push(`/dashboard/cases/${c.id}`),
+                        },
+                        {
+                          label: "Export Case",
+                          onSelect: () => openExportDialog("single", c.id),
                         },
                         ...(canManage
                           ? [
@@ -697,6 +809,29 @@ export function CasesList({ canManage }: { canManage: boolean }) {
         onLoadMore={loadMore}
         loadedCount={cases.length}
         totalCount={total}
+      />
+
+      <CaseExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        cases={cases.map((item) => ({
+          id: item.id,
+          caseNumber: item.caseNumber,
+          studentName: item.student.fullName,
+          studentId: item.student.studentId,
+          status: item.status,
+          statusLabel: statusLabels[item.status] ?? item.status,
+          incidentDate: item.incidentDate,
+          caseType: item.caseType,
+          phoneNumber: item.student.phoneNumber,
+        }))}
+        totalCount={total}
+        hasActiveFilters={hasFilters}
+        selectedCaseIds={selectedCaseIds}
+        initialScope={exportInitialScope}
+        initialCaseId={exportInitialCaseId}
+        filterQueryString={filterQuery()}
+        onExported={(message) => setNotice(message)}
       />
     </div>
   );

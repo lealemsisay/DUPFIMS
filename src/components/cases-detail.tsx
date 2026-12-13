@@ -22,6 +22,7 @@ import { useRouter } from "next/navigation";
 import { formatAuditEntry } from "@/lib/audit-formatter";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { SingleCaseExportMenu } from "./case-export-controls";
 
 // ─────────────────────────── Types ───────────────────────────
 
@@ -179,6 +180,7 @@ const historyActionLabels: Record<string, string> = {
   DECISION_RECORDED: "Decision Recorded",
   INVESTIGATORS_ASSIGNED: "Investigators Assigned",
   CASE_RESOLVERS_ASSIGNED: "Case Resolvers Assigned",
+  CASE_EXPORTED: "Case Exported",
 };
 
 const allStatuses: CaseStatus[] = [
@@ -414,6 +416,14 @@ export function CasesDetail({
             {caseData.student.fullName} · {caseData.caseType} · {formatDate(caseData.incidentDate)}
           </p>
         </div>
+        <SingleCaseExportMenu
+          caseId={caseData.id}
+          caseNumber={caseData.caseNumber}
+          onExported={(msg) => {
+            setNotice(msg);
+            void load();
+          }}
+        />
       </div>
 
       {/* ── Notices ── */}

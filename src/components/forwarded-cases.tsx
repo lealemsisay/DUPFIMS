@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { Inbox } from "lucide-react";
+import { Download, Inbox } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { CaseExportDialog, type CaseExportScope } from "./case-export-controls";
 import { ReadableErrorAlert } from "./readable-error-alert";
 import { apiError } from "@/lib/readable-errors";
 
@@ -38,6 +39,10 @@ export function ForwardedCases() {
   const [forwards, setForwards] = useState<ForwardedCase[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportInitialScope, setExportInitialScope] = useState<CaseExportScope>("all");
+  const [exportInitialCaseId, setExportInitialCaseId] = useState<string | undefined>(undefined);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,6 +66,12 @@ export function ForwardedCases() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  function openExport(scope: CaseExportScope, caseId?: string) {
+    setExportInitialScope(scope);
+    setExportInitialCaseId(caseId);
+    setExportOpen(true);
+  }
+
   return (
     <section className="user-management" aria-labelledby="forwarded-cases-title">
       <div className="dashboard-welcome user-management-heading">
@@ -68,9 +79,22 @@ export function ForwardedCases() {
           <h1 id="forwarded-cases-title">Forwarded Cases</h1>
           <p>Disciplinary cases the Peace Forum President shared with you. Opening a case marks it viewed.</p>
         </div>
+        {forwards.length > 0 ? (
+          <div className="user-management-heading-actions no-print">
+            <button
+              type="button"
+              className="user-secondary-button"
+              onClick={() => openExport("all")}
+            >
+              <Download size={14} aria-hidden="true" />
+              Export Cases
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <ReadableErrorAlert message={error} fallback="Unable to load forwarded cases." />
+      {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
       {loading ? (
         <p className="user-table-message">Loading forwarded cases…</p>
@@ -92,7 +116,7 @@ export function ForwardedCases() {
                 <th scope="col">Forwarded by</th>
                 <th scope="col">Forwarded at</th>
                 <th scope="col">Read state</th>
-                <th scope="col">Actions</th>
+                <th scope="col" className="no-print">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -114,10 +138,20 @@ export function ForwardedCases() {
                   </td>
                   <td>{new Date(forward.forwardedAt).toLocaleString()}</td>
                   <td>{forward.readAt ? "Viewed" : "Unread"}</td>
-                  <td>
-                    <Link className="user-secondary-button" href={`/dashboard/cases/${forward.case.id}`} style={{ textDecoration: "none", fontSize: 12 }}>
-                      Open case
-                    </Link>
+                  <td className="no-print">
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <Link className="user-secondary-button" href={`/dashboard/cases/${forward.case.id}`} style={{ textDecoration: "none", fontSize: 12 }}>
+                        Open case
+                      </Link>
+                      <button
+                        type="button"
+                        className="user-secondary-button"
+                        style={{ fontSize: 12 }}
+                        onClick={() => openExport("single", forward.case.id)}
+                      >
+                        <Download size={13} aria-hidden="true" /> Export
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -125,6 +159,27 @@ export function ForwardedCases() {
           </table>
         </div>
       )}
+
+      <CaseExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        cases={forwards.map((forward) => ({
+          id: forward.case.id,
+          caseNumber: forward.case.caseNumber,
+          studentName: forward.case.student.fullName,
+          studentId: forward.case.student.studentId,
+          status: forward.case.status,
+          statusLabel: statusLabels[forward.case.status] ?? forward.case.status,
+          incidentDate: forward.case.incidentDate,
+          caseType: forward.case.caseType,
+        }))}
+        totalCount={forwards.length}
+        initialScope={exportInitialScope}
+        initialCaseId={exportInitialCaseId}
+        endpoint="/api/cases/forwarded/export"
+        title="Export Forwarded Cases"
+        onExported={(message) => setNotice(message)}
+      />
     </section>
   );
 }

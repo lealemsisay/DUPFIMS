@@ -128,7 +128,36 @@ export const deleteCaseSchema = z.object({
   reason: z.string().trim().min(4).max(500),
 });
 
+export const caseExportFormatValues = ["pdf", "xlsx", "csv", "docx", "json"] as const;
+export const caseExportScopeValues = ["all", "single", "selected"] as const;
+
+export const caseExportQuerySchema = caseQuerySchema
+  .omit({ page: true, pageSize: true })
+  .extend({
+    format: z.enum(caseExportFormatValues).default("pdf"),
+    scope: z.enum(caseExportScopeValues).default("all"),
+    caseId: optionalText(64),
+    ids: optionalText(4000),
+    applyFilters: z
+      .enum(["true", "false", "1", "0"])
+      .optional()
+      .transform((value) => value !== "false" && value !== "0"),
+  });
+
+export const singleCaseExportQuerySchema = z.object({
+  format: z.enum(caseExportFormatValues).default("pdf"),
+});
+
+export const forwardedCaseExportQuerySchema = z.object({
+  format: z.enum(caseExportFormatValues).default("pdf"),
+  scope: z.enum(["all", "single"]).default("all"),
+  caseId: optionalText(64),
+});
+
 export type CreateCaseInput = z.infer<typeof createCaseSchema>;
 export type UpdateCaseInput = z.infer<typeof updateCaseSchema>;
 export type CaseQuery = z.infer<typeof caseQuerySchema>;
+export type CaseExportFormat = (typeof caseExportFormatValues)[number];
+export type CaseExportScope = (typeof caseExportScopeValues)[number];
+export type CaseExportQuery = z.infer<typeof caseExportQuerySchema>;
 export type EvidenceFileInput = z.infer<typeof evidenceFileSchema>;
