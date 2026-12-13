@@ -137,7 +137,8 @@ export function createUserRouter(middleware: UserRouterMiddleware) {
       request.path === "/" &&
       roles.some(
         ({ name, permissions }) =>
-          ["System Administrator", "Peace Forum President"].includes(name) &&
+          (name === "System Administrator" ||
+            name === "Peace Forum President") &&
           permissions.includes("users:request"),
       );
     if (!(mayManageUsers || mayCreateAccount)) {

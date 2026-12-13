@@ -1,9 +1,9 @@
 "use client";
 
-import { RefreshCw, ShieldCheck } from "lucide-react";
+import { Check, RefreshCw, RotateCcw, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ReadableErrorAlert } from "./readable-error-alert";
-import { RowActionMenu } from "./row-action-menu";
+import { apiError } from "@/lib/readable-errors";
 
 type AccountRequest = {
   id: string;
@@ -31,6 +31,8 @@ type AccountRequest = {
   }>;
 };
 
+type ApproverRole = "University President" | "President's Office Chairman";
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
@@ -44,13 +46,29 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     | ({ error?: string } & T)
     | null;
   if (!response.ok) {
-    throw new Error(result?.error ?? `Request failed (${response.status}).`);
+    throw apiError(
+      response.status,
+      result,
+      result?.error ?? `Request failed (${response.status}).`,
+      response.status === 409 ? "Account Conflict" : undefined,
+    );
   }
-  if (!result) throw new Error("The server returned an invalid response.");
+  if (!result) {
+    throw apiError(
+      response.status,
+      null,
+      "The server returned an invalid response.",
+      "Server Error",
+    );
+  }
   return result;
 }
 
-export function AccountApprovalWorkspace() {
+export function AccountApprovalWorkspace({
+  approverRole = "President's Office Chairman",
+}: {
+  approverRole?: ApproverRole;
+}) {
   const [requests, setRequests] = useState<AccountRequest[]>([]);
   const [history, setHistory] = useState<AccountRequest[]>([]);
   const [reasons, setReasons] = useState<Record<string, string>>({});
@@ -58,6 +76,8 @@ export function AccountApprovalWorkspace() {
   const [savingId, setSavingId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  const isUniversityPresident = approverRole === "University President";
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -118,7 +138,7 @@ export function AccountApprovalWorkspace() {
       );
       setNotice(
         decision === "APPROVED"
-          ? "Request approved; the account is now active and must change its initial password."
+          ? "Request approved; the account is now active with its requested role and must change its initial password."
           : decision === "REJECTED"
             ? "Request rejected. The reason was recorded and the requester was notified."
             : "Request returned for correction. The requester was notified.",
@@ -137,13 +157,17 @@ export function AccountApprovalWorkspace() {
         <div>
           <h1 id="account-approvals-title">Account Approval</h1>
           <p>
-            Authorization queue for pending account requests. The President&apos;s
-            Office Chairman authorizes Peace Forum accounts, while the University
-            President authorizes University Vice President accounts. Pending
-            accounts cannot sign in until approved.
+            {isUniversityPresident
+              ? "University President authorization queue for University Vice President and university leadership accounts. Pending accounts cannot sign in or hold roles until approved here."
+              : "President's Office authorization queue for Peace Forum Vice President, Secretary, President's Representative, and Peace Forum executive member accounts. Pending accounts cannot sign in or hold roles until approved here."}
           </p>
         </div>
-        <button type="button" className="user-icon-button" onClick={() => void load()} aria-label="Refresh pending requests">
+        <button
+          type="button"
+          className="user-icon-button"
+          onClick={() => void load()}
+          aria-label="Refresh pending requests"
+        >
           <RefreshCw size={16} />
         </button>
       </div>
@@ -153,8 +177,10 @@ export function AccountApprovalWorkspace() {
 
       <section className="user-list-card" aria-label="Pending account requests">
         <header className="user-section-header">
-          <h2>Pending Requests</h2>
-          <span>{requests.length} pending</span>
+          <h2>Pending Account Requests</h2>
+          <span>
+            {requests.length} pending request{requests.length === 1 ? "" : "s"}
+          </span>
         </header>
         {loading ? (
           <p className="user-table-message">Loading approval requests…</p>
@@ -162,7 +188,7 @@ export function AccountApprovalWorkspace() {
           <div className="module-placeholder">
             <ShieldCheck aria-hidden="true" size={34} />
             <h2>No pending account requests</h2>
-            <p>Submitted requests requiring your authorization will appear here.</p>
+            <p>Submitted requests within your approval authority will appear here for review.</p>
           </div>
         ) : (
           <div className="account-approval-list">
@@ -182,13 +208,13 @@ export function AccountApprovalWorkspace() {
                   ) : null}
                   <div><dt>Account status</dt><dd>{request.approvedUser?.status.replaceAll("_", " ") ?? "PENDING AUTHORIZATION"}</dd></div>
                   <div><dt>Phone</dt><dd>{request.phoneNumber ?? "—"}</dd></div>
-                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "All Campuses / —"}</dd></div>
+                  <div><dt>Campus</dt><dd>{request.campus ? `${request.campus.name} (${request.campus.code})` : "All Campuses"}</dd></div>
                   <div><dt>Organizational unit</dt><dd>{request.organizationalUnit?.name ?? "—"}</dd></div>
-                  <div><dt>Requesting user</dt><dd>{request.requester.fullName} (@{request.requester.username})</dd></div>
+                  <div><dt>Requested by</dt><dd>{request.requester.fullName} (@{request.requester.username})</dd></div>
                   <div><dt>Submission date</dt><dd>{new Date(request.createdAt).toLocaleString()}</dd></div>
                 </dl>
                 <label className="account-approval-reason">
-                  Decision reason
+                  Decision reason (required for approval, rejection, or return for correction)
                   <textarea
                     required
                     minLength={2}
@@ -200,57 +226,37 @@ export function AccountApprovalWorkspace() {
                         [request.id]: event.target.value,
                       }))
                     }
-                    placeholder="Enter the reason for approval, rejection, or return for correction."
+                    placeholder="Record the reason for approving, rejecting, or returning this request."
                   />
                 </label>
-                <div className="user-dialog-actions" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      className="user-primary-button"
-                      disabled={savingId === request.id}
-                      onClick={() => void decide(request, "APPROVED")}
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="user-secondary-button"
-                      disabled={savingId === request.id}
-                      onClick={() => void decide(request, "RETURNED_FOR_CORRECTION")}
-                    >
-                      Return for correction
-                    </button>
-                    <button
-                      type="button"
-                      className="user-secondary-button is-destructive"
-                      disabled={savingId === request.id}
-                      onClick={() => void decide(request, "REJECTED")}
-                    >
-                      Reject
-                    </button>
-                  </div>
-                  <RowActionMenu
-                    label={`${request.fullName} account request`}
-                    actions={[
-                      {
-                        label: "Approve account",
-                        onSelect: () => void decide(request, "APPROVED"),
-                        disabled: savingId === request.id,
-                      },
-                      {
-                        label: "Return for correction",
-                        onSelect: () => void decide(request, "RETURNED_FOR_CORRECTION"),
-                        disabled: savingId === request.id,
-                      },
-                      {
-                        label: "Reject request",
-                        onSelect: () => void decide(request, "REJECTED"),
-                        disabled: savingId === request.id,
-                        destructive: true,
-                      },
-                    ]}
-                  />
+                <div className="user-dialog-actions">
+                  <button
+                    type="button"
+                    className="user-primary-button"
+                    disabled={savingId === request.id}
+                    onClick={() => void decide(request, "APPROVED")}
+                  >
+                    <Check size={15} aria-hidden="true" />
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="user-secondary-button"
+                    disabled={savingId === request.id}
+                    onClick={() => void decide(request, "RETURNED_FOR_CORRECTION")}
+                  >
+                    <RotateCcw size={15} aria-hidden="true" />
+                    Return for correction
+                  </button>
+                  <button
+                    type="button"
+                    className="user-secondary-button is-destructive"
+                    disabled={savingId === request.id}
+                    onClick={() => void decide(request, "REJECTED")}
+                  >
+                    <X size={15} aria-hidden="true" />
+                    Reject
+                  </button>
                 </div>
                 {request.decisions.length > 0 ? (
                   <details className="account-approval-history">
@@ -275,10 +281,13 @@ export function AccountApprovalWorkspace() {
           </div>
         )}
       </section>
+
       <section className="user-list-card" aria-label="Approval history">
         <header className="user-section-header">
           <h2>Approval History</h2>
-          <span>{history.length} decision{history.length === 1 ? "" : "s"}</span>
+          <span>
+            {history.length} record{history.length === 1 ? "" : "s"}
+          </span>
         </header>
         {loading ? (
           <p className="user-table-message">Loading decision history…</p>
@@ -292,15 +301,18 @@ export function AccountApprovalWorkspace() {
                   <th scope="col">Applicant</th>
                   <th scope="col">Role / position</th>
                   <th scope="col">Campus</th>
-                  <th scope="col">Requesting user</th>
-                  <th scope="col">Status / reason</th>
-                  <th scope="col">Submission &amp; decision date</th>
+                  <th scope="col">Requested by</th>
+                  <th scope="col">Status &amp; reason</th>
+                  <th scope="col">Decision date</th>
                 </tr>
               </thead>
               <tbody>
                 {history.map((request) => (
                   <tr key={request.id}>
-                    <td><strong>{request.fullName}</strong><span className="user-table-secondary">@{request.username} · {request.email}</span></td>
+                    <td>
+                      <strong>{request.fullName}</strong>
+                      <span className="user-table-secondary">@{request.username} · {request.email}</span>
+                    </td>
                     <td>
                       {request.role.name}
                       {request.position ? (
@@ -314,14 +326,11 @@ export function AccountApprovalWorkspace() {
                       {request.approvedUser ? (
                         <span className="user-table-secondary">Account: {request.approvedUser.status.replaceAll("_", " ")}</span>
                       ) : null}
-                      <span className="user-table-secondary">{request.decisionReason}</span>
+                      {request.decisionReason ? (
+                        <span className="user-table-secondary">{request.decisionReason}</span>
+                      ) : null}
                     </td>
-                    <td>
-                      <span>Submitted: {new Date(request.createdAt).toLocaleDateString()}</span>
-                      <span className="user-table-secondary">
-                        Decided: {request.decisions.at(-1) ? new Date(request.decisions.at(-1)!.createdAt).toLocaleString() : "—"}
-                      </span>
-                    </td>
+                    <td>{request.decisions.at(-1) ? new Date(request.decisions.at(-1)!.createdAt).toLocaleString() : "—"}</td>
                   </tr>
                 ))}
               </tbody>

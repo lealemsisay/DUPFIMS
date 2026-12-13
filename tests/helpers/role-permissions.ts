@@ -26,8 +26,8 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
     "dashboard:read", "users:manage", "users:read", "users:request", "student:read",
     "student:manage", "student:import", "settings:manage", "customfields:manage",
     "case:read", "case:manage", "information:read", "information:submit",
-    "information:manage", "information:review", "information:forward", "notifications:read", "messages:read",
-    "messages:send", "messages:broadcast", "messages:approve", "reports:read",
+    "information:manage", "information:review", "information:forward", "notifications:read",
+    "messages:read", "messages:send", "messages:broadcast", "messages:approve", "reports:read",
     "reports:manage", "delegations:manage", "audit:read",
   ],
   "Peace Forum Vice President": [
@@ -72,17 +72,17 @@ export const expectedRolePermissions: Record<RoleName, string[]> = {
   ],
   "University President": [
     "dashboard:read", "users:read", "users:manage", "users:approve", "campuses:manage",
-    "student:read", "student:import", "case:read", "information:read",
+    "student:read", "student:import", "information:forwarded:read",
     "notifications:read", "messages:read", "messages:send", "messages:broadcast",
-    "reports:read", "audit:read", "users:approve", "profile:contact:read", "case:forwarded:read",
+    "reports:read", "audit:read", "profile:contact:read", "case:forwarded:read",
   ],
   "University Vice President": [
-    "dashboard:read", "information:read", "notifications:read", "messages:read",
+    "dashboard:read", "information:forwarded:read", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "reports:read", "reports:manage",
     "audit:read", "users:read", "case:forwarded:read",
   ],
   "President's Office Chairman": [
-    "dashboard:read", "information:read", "notifications:read", "messages:read",
+    "dashboard:read", "information:forwarded:read", "notifications:read", "messages:read",
     "messages:send", "messages:broadcast", "reports:read", "reports:manage",
     "users:read", "users:approve", "audit:read",
     "profile:contact:read",

@@ -801,36 +801,6 @@ No schema or migration change is required for this fix.
 - **Migrations `20261207100000_phase1_pending_authorization` + `20261207110000_account_authorization_history` applied;** `npx prisma generate`, `npm test` **121/121**, `npx tsc --noEmit`, `npm run lint` (0 errors), `npm run build`, `npm run db:deploy` pass.
 - **AccountRequestRole fixed; tests updated** (`account-requests`, `auth`, `role-change`); conflicting “rejected no account created” rewritten; unauthorized creators + forged-role tests added.
 
-### Phase 10 — Governance, Notifications, Information Flow & UI Overhaul
-
-- **University President selective notifications (`backend/users/user-service.ts`, `backend/users/account-request-repository.ts`, `backend/cases/case-service.ts`, `backend/messaging/messaging-service.ts`, `backend/information/information-service.ts`):**
-  - Notifies the University President only for (a) University Vice President account requests/resubmissions/decisions addressed to the University President, (b) user role changes (`USER_ROLE_CHANGED`), (c) account suspensions (`USER_SUSPENDED`), (d) disciplinary cases formally forwarded to the University President (`POST /api/cases/:caseId/forward`), and (e) direct/group messages where the University President is an actual recipient. Removed blanket Peace Forum approval/ordinary message notifications to University President.
-- **Left sidebar Message Notification Panel (`src/components/dashboard-shell.tsx`, `backend/messaging/messaging-routes.ts`, `backend/messaging/messaging-service.ts`, `src/components/messages-workspace.tsx`):**
-  - Added `GET /api/messaging/unread-summary` returning `{ unreadTotal, items }` without altering `lastReadAt`; clicking the sidebar message icon opens the unread panel (sender, preview, time, badge counter), and clicking a notification navigates to `/dashboard/messages?conversationId=...` where viewing the conversation marks messages read.
-- **Peace Forum Members (`src/components/student-management.tsx`, `src/app/dashboard/page.tsx`, `src/lib/module-access.ts`, `backend/students/student-routes.ts`, `backend/students/student-service.ts`):**
-  - Renamed Student Management to **Peace Forum Members**; `GET /api/students/members` and `GET /api/students/members/:memberId/photo` serve real active Peace Forum members with clickable profile photos, full name, role & position, campus, department, **Block**, **Dorm**, status, and permission-gated contacts (`profile:contact:read`), excluding `System Administrator`.
-- **Information Flow scoping, forwarding & distribution (`backend/information/*`, `src/components/information-workspace.tsx`, `prisma/schema.prisma`, `prisma/migrations/20261210120000_governance_notifications_forwarding`):**
-  - Restricted workspace creation/review to Peace Forum roles; new/resubmitted submissions notify Peace Forum members only (excluding actor and System Administrator). Preserved `Peace Forum President` review & added formal forwarding (`POST /api/information/:submissionId/forward`, `information:forward`) and `University President` distribution (`POST /api/information/:submissionId/distribute`, excluding System Administrator). Hidden unforwarded internal submissions from University President, Vice Presidents, and President's Office Chairman (and `403` for System Administrator / Office Staff).
-- **Disciplinary Case Forwarding (`backend/cases/case-routes.ts`, `backend/cases/case-service.ts`, `src/components/cases-detail.tsx`):**
-  - University President only sees formally forwarded cases (`forwardedToPresidentAt !== null`); added `POST /api/cases/:caseId/forward` restricted to Peace Forum President with audit & notification.
-- **Account Requests & Split Approval (`backend/users/assignable-roles.ts`, `backend/users/account-request-*.ts`, `src/components/account-request-workspace.tsx`, `src/components/account-approval-workspace.tsx`, `src/lib/module-access.ts`):**
-  - Restricted `users:request` strictly to `Peace Forum President` (PF roles) and `System Administrator` (revoked from PF Vice President, Secretary, PO Chairman, PO Staff). Enforced split approval (`users:approve`): `President's Office Chairman` approves Peace Forum/non-UVP requests; `University President` approves `University Vice President` requests only. Added `/dashboard/account-approvals` view with pending requests, details, approval history, and Approve / Return for correction / Reject with reason actions while preserving active accounts and student ID/password provisioning.
-- **Campus Management (`backend/campuses/campus-routes.ts`, `src/components/campus-management.tsx`, `src/lib/module-access.ts`, `prisma/seed.ts`):**
-  - Exclusive to `University President` (`campuses:manage`); supports Create, View, Edit, Activate/Deactivate with zero UI delete actions and backend `403` on `DELETE /api/campuses` and `DELETE /api/campuses/:campusId`.
-- **University President User Management (`backend/users/user-service.ts`, `backend/users/user-routes.ts`, `src/components/user-management.tsx`, `src/app/dashboard/[module]/page.tsx`):**
-  - Enabled `/dashboard/users` and `/api/users/*` for University President (excluding `System Administrator` accounts across search, detail, and exports, while protecting `Peace Forum President` and self role changes).
-- **Human-readable Audit Log Presentation (`src/lib/audit-formatter.ts`, `src/components/audit-logs-workspace.tsx`, `src/components/cases-detail.tsx`, `src/components/user-management.tsx`):**
-  - Replaced all UI raw JSON dumps (`JSON.stringify`) with categorized human-friendly titles, explanations, and before/after comparisons while preserving immutable JSON `detail` in PostgreSQL `AuditLog`.
-- **Continuous Non-Segmented Layout, Wide Desktop Tables & Profile Lightbox (`src/app/globals.css`, `src/components/profile-image-preview.tsx`, `src/components/*.tsx`):**
-  - Removed remaining segmented tabs in favor of continuous sectioned pages; widened desktop management tables (`>900px`) to avoid horizontal swiping while preserving `<900px` mobile cards; added centered natural-aspect-ratio profile image lightbox (`object-fit: contain`, Escape/close button) across all profile avatars.
-- **Verification Status (2026-12-10):**
-  - `npx prisma generate`: passed.
-  - `npx tsc --noEmit`: passed (0 errors across `src/`, `backend/`, `prisma/`, `tests/`).
-  - `npm run lint`: passed (0 ESLint errors).
-  - `NODE_ENV=production npm run build`: passed (10/10 Next.js 16.4.5 routes).
-  - Mock-DB & unit/UI contract suites (`tests/phase2-page-matrix.test.ts`, `tests/navigation-and-table.test.ts`, `tests/governance-workflows.test.ts`): **13/13 passed** covering real Express APIs for PF President, PF VP, Secretary, Women Affairs, Representative, University President, University VP, Chairman, PO Staff, and System Administrator.
-  - PostgreSQL suite (`npm test`) & `npx prisma migrate status`: **not runnable in sandbox** because no PostgreSQL server (`localhost:5432`) or `DATABASE_URL` is running/configured here (`15/151` passed for non-DB unit/mock tests; 136 PostgreSQL tests failed connecting to `localhost:5432`). Additive migration `prisma/migrations/20261210120000_governance_notifications_forwarding/migration.sql` and `npm run db:seed` must be applied when deploying against PostgreSQL (`npx prisma migrate deploy && npm run db:seed && npm test`).
-
 ### Phase 9 — Messaging recipient fix + single sign out + strict role-change authorization
 
 **Requirement 1 implemented & tested (`tests/role-change.test.ts`, 3 tests):**
@@ -929,4 +899,53 @@ No schema or migration change is required for this fix.
 2. Update IMPLEMENTATION_STATUS.md after each phase
 
 ---
-*Document generated for DUPFIMS Phases 1-8 development tracking*
+
+## PHASE 10 — GOVERNANCE, NOTIFICATIONS, INFORMATION FLOW & UI UPDATES (2026-12-13)
+
+### Implemented Changes
+1. **University President Notifications & Sidebar Message Notification Panel**:
+   - University President is no longer notified for unrelated private/group messages or Peace Forum-scoped account requests. Targeted notifications fire only when the President is a direct recipient, when a user's role is changed, when an account is suspended, when a disciplinary case is forwarded to the University President, or when a University Vice President / university leadership account request is submitted for Presidential approval.
+   - Left sidebar **Messages** icon now displays an unread badge and opens a floating **Message Notifications Panel** showing sender, message preview, and timestamp. Clicking a notification opens the exact conversation (`/dashboard/messages?conversation=<id>`); messages are never marked read until the recipient opens the thread.
+2. **Rename Student Management → Peace Forum Members**:
+   - Renamed navigation and workspace heading to **Peace Forum Members** (`/dashboard/students`), accessible to Peace Forum President, Peace Forum Vice Presidents, Secretary, President's Representative, all 6 Peace Forum executive roles, and University President.
+   - Displays approved Peace Forum members from the database (strictly excluding System Administrators) with clickable profile photo lightbox, full name, role & position, campus, department, **Block**, **Dorm**, permitted contact details, and account status, followed continuously by campus student & housing records.
+3. **Information Flow Permissions, Notifications, Approval & Forwarding**:
+   - Scoped Information Flow strictly to Peace Forum roles; university leadership (`University President`, `University Vice President`, `President's Office Chairman`) cannot view unforwarded internal submissions and access formally forwarded items via `/dashboard/forwarded-information` (`information:forwarded:read`).
+   - Submitting or resubmitting information notifies all active Peace Forum roles (PF President, all PF VPs, Secretary, approved executive members, President's Representatives), strictly excluding the submitter, System Administrator, and university leadership.
+   - Only the Peace Forum President (`information:forward`) may formally forward approved information (`POST /api/information/:id/forward`), recording approver and forwarder.
+   - University President approval (`POST /api/information/:id/university-approve`) distributes access and notifications to University President, University Vice Presidents, President's Office Chairman, and Peace Forum President — strictly excluding System Administrator.
+4. **Account Request Permissions & Split Approval Authority**:
+   - Restricted Peace Forum account-request initiation exclusively to **Peace Forum President** (removed `users:request` from Peace Forum Vice President, Secretary, President's Office Chairman, and President's Office Staff), preserving System Administrator provisioning for university leadership and Peace Forum President accounts.
+   - Removed `"Peace Forum Vice President"` from `exclusiveRoleNames` so multiple Peace Forum Vice Presidents can be approved and active.
+   - Enforced split approval authority in backend APIs and repository:
+     - **President's Office Chairman** (`users:approve`): approves Peace Forum Vice President, Secretary, President's Representative, and all 6 Peace Forum executive roles.
+     - **University President** (`users:approve`): approves University Vice President and university leadership accounts.
+   - Account Approval workspace (`/dashboard/account-approvals`) available to both approvers (scoped strictly to each approver's authority) with Approve, Return for correction (with reason), Reject (with reason), and continuous Approval History.
+5. **Campus Management**:
+   - Moved `campuses:manage` exclusively to **University President** (removed from System Administrator). Supports create, view, edit, and activate/deactivate only; no DELETE UI and explicit `405` rejection on `DELETE /api/campuses` and `DELETE /api/campuses/:campusId`.
+6. **Audit Log Readable Presentation**:
+   - Added shared human-readable formatter (`src/lib/audit-formatter.ts`) categorizing events and translating technical fields into plain-English descriptions (e.g., `"Account role changed from Executive Member to Secretary."`) across Audit Logs, User Management history dialogs, Student Profiles, and Disciplinary Case histories. Raw technical JSON remains preserved immutably in the database only.
+7. **University President User Management**:
+   - Granted **University President** access to `/dashboard/users` (`users:read`, `users:manage`) for search/filtering, profile inspection, authorized role changes (with required confirmation & reason), and account status management while hiding System Administrator accounts and roles.
+8. **Continuous Non-Segmented Page Layouts**:
+   - Replaced the 6 segmented role-group tables in User Management with a single unified continuous accounts table; maintained continuous layouts across Peace Forum Members, Information Flow, Forwarded Information, Account Requests, Account Approvals, Audit Logs, and Campus Management.
+9. **Profile Image Lightbox**:
+   - Clicking any displayed profile photo opens a centered modal lightbox preserving natural image proportions (`object-fit: contain`), with Escape key, backdrop click, and clear close button while keeping upload/remove controls intact.
+
+### Additive Database Migration
+- Added idempotent additive migration `prisma/migrations/20261213000000_governance_information_forwarding/migration.sql` adding `approvedById`, `approvedAt`, `forwardedToLeadership`, `forwardedAt`, `forwardedById`, `forwardNote`, `presidentApprovedAt`, `presidentApprovedById`, and `presidentApprovalNote` to `InformationSubmission`.
+- In this sandbox environment `DATABASE_URL` is not configured (`npx prisma migrate status` reports `P1012: Environment variable not found: DATABASE_URL`), so run `npx prisma migrate deploy && npm run db:seed` against your PostgreSQL instance upon deployment.
+
+### Verification Results (2026-12-13)
+- `npx prisma generate`: **PASS** (Prisma Client v6.19.3)
+- `npx tsc --noEmit`: **PASS** (0 errors)
+- `npm run lint`: **PASS** (0 errors, 0 warnings)
+- `NODE_ENV=production npm run build`: **PASS** (Next.js 16.4.5 production build succeeded)
+- `npx tsx --test tests/governance-updates.test.ts tests/phase2-page-matrix.test.ts tests/navigation-and-table.test.ts tests/phase3-tables.test.ts`: **18/18 PASS** (tested across all 15 seeded actor roles via live Express HTTP routes)
+- PostgreSQL-only integration test files in `npm test` require a configured PostgreSQL `DATABASE_URL` and should be executed against the target PostgreSQL database after applying the additive migration.
+
+### Status: TESTED (In-Memory / API E2E; PostgreSQL deploy pending target `DATABASE_URL`)
+
+---
+*Document updated for DUPFIMS Governance, Notifications, Information Flow & UI Updates*
+

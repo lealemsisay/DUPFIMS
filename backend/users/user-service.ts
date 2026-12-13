@@ -125,7 +125,7 @@ async function getMutableUser(
   if (!user) throw new UserManagementError("User account not found.", 404);
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "This pending or rejected account can only be decided through account approvals.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -136,7 +136,6 @@ async function getMutableUser(
     user.roles.some(
       ({ role }) =>
         role.name === "System Administrator" ||
-        (actorRole === "University President" && role.name === "Peace Forum President") ||
         !managedRoleNames.has(role.name),
     )
   ) {
@@ -165,15 +164,9 @@ async function getVisibleManagedUser(
   }
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "This pending or rejected account is only visible in account approvals.",
+      "Only the University President can decide account requests.",
       403,
     );
-  }
-  if (
-    actorRole !== "System Administrator" &&
-    user.roles.some(({ role }) => role.name === "System Administrator")
-  ) {
-    throw new UserManagementError("User account not found.", 404);
   }
   if (!user.roles.some(({ role }) => visibleRoleNames.has(role.name))) {
     throw new UserManagementError("User account not found.", 404);
@@ -218,21 +211,19 @@ export async function getManagementOptions(
       creatorTargetRoleNames[actorRole as AccountCreatorRole] ?? [],
     );
   }
+  const visibleRoles =
+    actorRole === "System Administrator"
+      ? roles
+      : roles.filter((role) => role.name !== "System Administrator");
   const options = {
-    roles: roles
-      .filter((role) =>
-        actorRole === "System Administrator"
-          ? true
-          : role.name !== "System Administrator",
-      )
-      .map((role) => ({
-        ...role,
-        createAllowed: allowedTargetRoles.has(role.name),
-        changeAllowed:
-          managedRoleNames.has(role.name) &&
-          role.name !== "Peace Forum President" &&
-          role.name !== "System Administrator",
-      })),
+    roles: visibleRoles.map((role) => ({
+      ...role,
+      createAllowed: allowedTargetRoles.has(role.name),
+      changeAllowed:
+        managedRoleNames.has(role.name) &&
+        role.name !== "Peace Forum President" &&
+        role.name !== "System Administrator",
+    })),
     campuses,
     organizationalUnits,
   };
@@ -321,8 +312,8 @@ export async function requireUserDirectoryRole(
     ({ name, permissions }) =>
       [
         "System Administrator",
-        "Peace Forum President",
         "University President",
+        "Peace Forum President",
         "Peace Forum Vice President",
         "Secretary",
         "President's Office Chairman",
@@ -411,7 +402,7 @@ export async function renameManagedUser(
   if (!user) throw new UserManagementError("User account not found.", 404);
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "This pending or rejected account can only be decided through account approvals.",
+      "Only the University President can decide account requests.",
       403,
     );
   }
@@ -440,7 +431,7 @@ export async function changeUserRoleAuthorized(
   }
   if (user.status === "PENDING_AUTHORIZATION" || user.status === "REJECTED") {
     throw new UserManagementError(
-      "This pending or rejected account can only be decided through account approvals.",
+      "Only the University President can decide account requests.",
       403,
     );
   }

@@ -4,20 +4,20 @@ import { ZodError } from "zod";
 import { InformationModuleError } from "./information-errors";
 import {
   createSubmission,
-  distributeSubmission,
   forwardSubmission,
   getOptions,
   getSubmission,
   listSubmissions,
   reviewSubmission,
+  universityApproveSubmission,
   updateSubmission,
 } from "./information-service";
 import {
   createInformationSchema,
-  distributeInformationSchema,
   forwardInformationSchema,
   informationQuerySchema,
   reviewInformationSchema,
+  universityApproveInformationSchema,
   updateInformationSchema,
 } from "./information-validation";
 
@@ -156,12 +156,12 @@ export function createInformationRouter({
   );
 
   router.post(
-    "/:submissionId/distribute",
+    "/:submissionId/university-approve",
     requireSameOrigin,
     run(async (request, response) => {
-      const input = distributeInformationSchema.parse(request.body);
+      const input = universityApproveInformationSchema.parse(request.body ?? {});
       response.json(
-        await distributeSubmission(
+        await universityApproveSubmission(
           request.authenticatedUser!.id,
           paramValue(request.params.submissionId),
           input,

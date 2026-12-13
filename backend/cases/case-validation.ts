@@ -119,15 +119,10 @@ export const studentVerifySchema = z.object({
   studentId: requiredText(64),
 });
 
-export const forwardCaseSchema = z.union([
-  z.object({
-    recipientIds: z.array(requiredText(64)).min(1).max(20),
-    note: optionalText(1000),
-  }),
-  z.object({
-    reason: requiredText(1000),
-  }),
-]);
+export const forwardCaseSchema = z.object({
+  recipientIds: z.array(requiredText(64)).min(1).max(20),
+  note: optionalText(1000),
+});
 
 export const deleteCaseSchema = z.object({
   reason: z.string().trim().min(4).max(500),
@@ -137,4 +132,3 @@ export type CreateCaseInput = z.infer<typeof createCaseSchema>;
 export type UpdateCaseInput = z.infer<typeof updateCaseSchema>;
 export type CaseQuery = z.infer<typeof caseQuerySchema>;
 export type EvidenceFileInput = z.infer<typeof evidenceFileSchema>;
-export type ForwardCaseInput = z.infer<typeof forwardCaseSchema>;

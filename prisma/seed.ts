@@ -60,6 +60,10 @@ const permissionDefinitions = [
     "View another account's authorized private contact details (email, phone).",
   ],
   ["information:forward", "Forward information to university leadership."],
+  [
+    "information:forwarded:read",
+    "View information formally forwarded to university leadership.",
+  ],
   ["customfields:manage", "Create and archive custom student fields."],
   ["reports:manage", "Create and manage reports."],
 ] as const;
@@ -73,8 +77,8 @@ const roleDefinitions = [
       "dashboard:read",
       "users:manage",
       "users:read",
-      // PF President may request Peace Forum accounts; verification/authorization
-      // is handled by President's Office Chairman (no users:approve).
+      // Peace Forum President initiates Peace Forum executive & member account requests;
+      // approval authority belongs exclusively to President's Office Chairman.
       "users:request",
       "student:read",
       "student:manage",
@@ -255,15 +259,13 @@ const roleDefinitions = [
       "campuses:manage",
       "student:read",
       "student:import",
-      "case:read",
-      "information:read",
+      "information:forwarded:read",
       "notifications:read",
       "messages:read",
       "messages:send",
       "messages:broadcast",
       "reports:read",
       "audit:read",
-      "users:approve", // sole authority for pending-account decisions
       "profile:contact:read",
       "case:forwarded:read",
     ],
@@ -275,7 +277,7 @@ const roleDefinitions = [
     isGlobal: true,
     permissions: [
       "dashboard:read",
-      "information:read",
+      "information:forwarded:read",
       "notifications:read",
       "messages:read",
       "messages:send",
@@ -293,7 +295,7 @@ const roleDefinitions = [
     isGlobal: true,
     permissions: [
       "dashboard:read",
-      "information:read",
+      "information:forwarded:read",
       "notifications:read",
       "messages:read",
       "messages:send",

@@ -1,66 +1,207 @@
-export type AuditChangeItem = {
-  field: string;
-  from?: string;
-  to?: string;
-};
-
-export type AuditDetailAttribute = {
-  label: string;
-  value: string;
-};
-
-export type FormattedAuditEvent = {
+export type FormattedAuditDetail = {
   category: string;
-  title: string;
+  actionLabel: string;
   summary: string;
-  changes: AuditChangeItem[];
-  attributes: AuditDetailAttribute[];
+  changes: Array<{ label: string; value: string }>;
+};
+
+const HIDDEN_TECHNICAL_KEYS = new Set([
+  "id",
+  "actorId",
+  "userId",
+  "approvedUserId",
+  "assignedUserId",
+  "requestId",
+  "positionId",
+  "fromPositionId",
+  "toPositionId",
+  "campusId",
+  "organizationalUnitId",
+  "conversationId",
+  "predecessorUserId",
+  "successorUserId",
+  "addedUserIds",
+  "creator",
+  "requester",
+  "approver",
+  "timestamp",
+  "previousRoles",
+  "filters",
+]);
+
+const STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "Active",
+  INACTIVE: "Inactive",
+  SUSPENDED: "Suspended",
+  LOCKED: "Locked",
+  ARCHIVED: "Archived",
+  PENDING: "Pending",
+  PENDING_APPROVAL: "Pending approval",
+  PENDING_AUTHORIZATION: "Pending authorization",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  RETURNED: "Returned",
+  RETURNED_FOR_CORRECTION: "Returned for correction",
+  DETAILS_REQUESTED: "More details requested",
+  REVIEWED: "Reviewed",
+  ACTIONED: "Actioned",
+  OPEN: "Open",
+  UNDER_INVESTIGATION: "Under investigation",
+  RESOLVED: "Resolved",
+  CLOSED: "Closed",
+};
+
+const ACTION_CATEGORIES: Record<string, string> = {
+  LOGIN: "Authentication",
+  LOGOUT: "Authentication",
+  LOGIN_FAILED: "Authentication",
+  ACCOUNT_LOCKED: "Authentication",
+  ACCOUNT_UNLOCKED: "Authentication",
+  PASSWORD_CHANGED: "Authentication",
+  USER_PASSWORD_RESET: "Account Security",
+  PASSWORD_RESET_TOKEN_ISSUED: "Account Security",
+  USER_ROLE_CHANGED: "Role & Governance",
+  PEACE_FORUM_PRESIDENT_SUCCESSION: "Role & Governance",
+  USER_ACTIVATED: "Account Lifecycle",
+  USER_AUTHORIZED_ACTIVATED: "Account Lifecycle",
+  USER_DEACTIVATED: "Account Lifecycle",
+  USER_SUSPENDED: "Account Lifecycle",
+  USER_ARCHIVED: "Account Lifecycle",
+  USER_REJECTED: "Account Lifecycle",
+  USER_UPDATED: "Account Lifecycle",
+  USER_RENAMED: "Account Lifecycle",
+  USERS_EXPORTED: "Directory & Exports",
+  EXECUTIVE_DIRECTORY_ACCESSED: "Directory & Exports",
+  PROFILE_VIEWED: "Profiles",
+  PROFILE_UPDATED: "Profiles",
+  PROFILE_PHOTO_VIEWED: "Profiles",
+  PROFILE_PHOTO_UPDATED: "Profiles",
+  PROFILE_PHOTO_REMOVED: "Profiles",
+  ACCOUNT_REQUEST_SUBMITTED: "Account Approvals",
+  ACCOUNT_REQUEST_RESUBMITTED: "Account Approvals",
+  ACCOUNT_REQUEST_APPROVED: "Account Approvals",
+  ACCOUNT_REQUEST_REJECTED: "Account Approvals",
+  ACCOUNT_REQUEST_RETURNED_FOR_CORRECTION: "Account Approvals",
+  CAMPUS_CREATED: "Campus Management",
+  CAMPUS_UPDATED: "Campus Management",
+  CAMPUS_ACTIVATED: "Campus Management",
+  CAMPUS_DEACTIVATED: "Campus Management",
+  POSITION_UPDATED: "Leadership Positions",
+  POSITION_TITLE_CHANGED: "Leadership Positions",
+  POSITION_DESCRIPTION_CHANGED: "Leadership Positions",
+  POSITION_ASSIGNED: "Leadership Positions",
+  POSITION_REASSIGNED: "Leadership Positions",
+  POSITION_ACTIVATED: "Leadership Positions",
+  POSITION_DEACTIVATED: "Leadership Positions",
+  INFORMATION_SUBMITTED: "Information Flow",
+  INFORMATION_RESUBMITTED: "Information Flow",
+  INFORMATION_APPROVED: "Information Flow",
+  INFORMATION_REJECTED: "Information Flow",
+  INFORMATION_RETURNED: "Information Flow",
+  INFORMATION_DETAILS_REQUESTED: "Information Flow",
+  INFORMATION_FORWARDED: "Information Flow",
+  INFORMATION_UNIVERSITY_APPROVED: "Information Flow",
+  MESSAGE_SENT: "Messaging",
+  CHAT_MESSAGE_SENT: "Messaging",
+  CHAT_MESSAGE_SUBMITTED_FOR_APPROVAL: "Messaging",
+  CHAT_MESSAGE_APPROVED: "Messaging",
+  CHAT_MESSAGE_REJECTED: "Messaging",
+  CONVERSATION_CREATED: "Messaging",
+  DIRECT_CONVERSATION_CREATED: "Messaging",
+  CONVERSATION_PARTICIPANTS_ADDED: "Messaging",
+};
+
+const ACTION_TITLES: Record<string, string> = {
+  LOGIN: "Signed in",
+  LOGOUT: "Signed out",
+  LOGIN_FAILED: "Failed sign-in attempt",
+  ACCOUNT_LOCKED: "Account locked after failed sign-ins",
+  ACCOUNT_UNLOCKED: "Account unlocked",
+  PASSWORD_CHANGED: "Password changed",
+  USER_PASSWORD_RESET: "Temporary password reset",
+  USER_ROLE_CHANGED: "Account role changed",
+  USER_ACTIVATED: "Account activated",
+  USER_AUTHORIZED_ACTIVATED: "Account authorized and activated",
+  USER_DEACTIVATED: "Account deactivated",
+  USER_SUSPENDED: "Account suspended",
+  USER_ARCHIVED: "Account archived",
+  USER_REJECTED: "Account request rejected",
+  USER_UPDATED: "Account details updated",
+  USER_RENAMED: "Account username changed",
+  USERS_EXPORTED: "User accounts exported",
+  EXECUTIVE_DIRECTORY_ACCESSED: "Peace Forum members directory viewed",
+  PROFILE_VIEWED: "Profile viewed",
+  PROFILE_UPDATED: "Profile updated",
+  PROFILE_PHOTO_VIEWED: "Profile photo viewed",
+  PROFILE_PHOTO_UPDATED: "Profile photo updated",
+  PROFILE_PHOTO_REMOVED: "Profile photo removed",
+  ACCOUNT_REQUEST_SUBMITTED: "Account request submitted",
+  ACCOUNT_REQUEST_RESUBMITTED: "Account request resubmitted",
+  ACCOUNT_REQUEST_APPROVED: "Account request approved",
+  ACCOUNT_REQUEST_REJECTED: "Account request rejected",
+  ACCOUNT_REQUEST_RETURNED_FOR_CORRECTION: "Account request returned for correction",
+  CAMPUS_CREATED: "Campus created",
+  CAMPUS_UPDATED: "Campus updated",
+  CAMPUS_ACTIVATED: "Campus activated",
+  CAMPUS_DEACTIVATED: "Campus deactivated",
+  POSITION_UPDATED: "Vice President position updated",
+  POSITION_TITLE_CHANGED: "Vice President position title changed",
+  POSITION_DESCRIPTION_CHANGED: "Vice President position description changed",
+  POSITION_ASSIGNED: "Vice President position assigned",
+  POSITION_REASSIGNED: "Vice President position reassigned",
+  POSITION_ACTIVATED: "Vice President position activated",
+  POSITION_DEACTIVATED: "Vice President position deactivated",
+  PEACE_FORUM_PRESIDENT_SUCCESSION: "Peace Forum Presidency transferred",
+  INFORMATION_SUBMITTED: "Information submitted",
+  INFORMATION_RESUBMITTED: "Information resubmitted",
+  INFORMATION_APPROVED: "Information approved by Peace Forum",
+  INFORMATION_REJECTED: "Information rejected",
+  INFORMATION_RETURNED: "Information returned for correction",
+  INFORMATION_DETAILS_REQUESTED: "Additional information details requested",
+  INFORMATION_FORWARDED: "Information forwarded to university leadership",
+  INFORMATION_UNIVERSITY_APPROVED: "Forwarded information approved and distributed",
+  MESSAGE_SENT: "Direct message sent",
+  CHAT_MESSAGE_SENT: "Conversation message sent",
+  CHAT_MESSAGE_SUBMITTED_FOR_APPROVAL: "Broadcast submitted for approval",
+  CONVERSATION_CREATED: "Group conversation created",
+  DIRECT_CONVERSATION_CREATED: "Direct conversation started",
+  CONVERSATION_PARTICIPANTS_ADDED: "Participants added to group conversation",
 };
 
 const FIELD_LABELS: Record<string, string> = {
-  fullName: "Full name",
   username: "Username",
-  email: "Email address",
+  fullName: "Full name",
+  email: "Email",
   phoneNumber: "Phone number",
-  role: "Account role",
-  roleName: "Role",
-  previousRole: "Previous role",
+  role: "Role",
   newRole: "New role",
-  status: "Account status",
-  previousStatus: "Previous status",
-  newStatus: "New status",
+  previousRole: "Previous role",
   campus: "Campus",
-  campusId: "Campus",
-  department: "Department",
-  program: "Program",
-  batch: "Batch",
-  academicYear: "Academic year",
-  yearOfStudy: "Year of study",
-  block: "Block",
-  dormitory: "Dormitory",
-  room: "Room",
-  reason: "Reason",
-  note: "Note",
-  forwardReason: "Forwarding reason",
-  decision: "Decision",
-  findings: "Findings",
-  title: "Title",
-  summary: "Summary",
-  category: "Category",
-  priority: "Priority",
-  format: "Export format",
-  rowCount: "Records exported",
-  fileName: "File name",
-  caseNumber: "Case number",
-  studentId: "Student ID",
-  isActive: "Active status",
   code: "Campus code",
   name: "Name",
-  recipientCount: "Recipients notified",
-  recipients: "Recipients",
-  recipientNames: "Recipients",
+  title: "Title",
+  category: "Category",
+  priority: "Priority",
+  decision: "Decision",
+  reason: "Reason",
+  note: "Note",
+  format: "Format",
+  rowCount: "Records exported",
+  returned: "Members viewed",
+  attempts: "Attempts",
   fields: "Updated fields",
-  returned: "Records viewed",
+  previousTitle: "Previous title",
+  newTitle: "New title",
+  previousStatus: "Previous status",
+  newStatus: "New status",
+  status: "Status",
+  assignedUsername: "Assigned account",
+  predecessorUsername: "Previous president",
+  successorUsername: "New president",
+  participantCount: "Participants",
+  addedCount: "Added participants",
+  studentId: "Student ID",
+  caseNumber: "Case number",
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -68,423 +209,304 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function humanizeKey(key: string): string {
-  if (FIELD_LABELS[key]) return FIELD_LABELS[key];
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .replace(/^./, (char) => char.toUpperCase());
+function readString(detail: Record<string, unknown> | null, key: string): string | null {
+  if (!detail) return null;
+  const val = detail[key];
+  if (typeof val === "string" && val.trim()) return val.trim();
+  if (typeof val === "number") return String(val);
+  return null;
 }
 
-function formatScalar(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "None";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return String(value);
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    const items = value
-      .map((item) => formatScalar(item))
-      .filter((item) => item && item !== "None");
-    return items.length > 0 ? items.join(", ") : "None";
-  }
-  const obj = asRecord(value);
-  if (obj) {
-    if ("before" in obj || "after" in obj) {
-      return `${formatScalar(obj.before)} to ${formatScalar(obj.after)}`;
-    }
-    const parts = Object.entries(obj)
-      .filter(([, v]) => v !== undefined && v !== null && v !== "")
-      .slice(0, 4)
-      .map(([k, v]) => `${humanizeKey(k)}: ${formatScalar(v)}`);
-    return parts.length > 0 ? parts.join("; ") : "Updated";
-  }
-  return String(value);
+function humanizeStatus(value: string): string {
+  return STATUS_LABELS[value] ?? value.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
-function humanizeAction(action: string): string {
-  return action
-    .replace(/[_-]+/g, " ")
+function humanizeCode(code: string): string {
+  return code
+    .replace(/_/g, " ")
     .toLowerCase()
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-function categoryForAction(action: string, entityType?: string): string {
-  const token = `${action} ${entityType ?? ""}`.toUpperCase();
-  if (/ROLE|PERMISSION/.test(token)) return "Roles & Permissions";
-  if (/LOGIN|LOGOUT|SESSION|PASSWORD|UNLOCK/.test(token)) return "Authentication";
-  if (/USER|ACCOUNT|PROVISION|DELEGATION|CHAIRMAN|SUCCESSION|POSITION/.test(token)) {
-    return "Accounts & Governance";
-  }
-  if (/STUDENT/.test(token)) return "Peace Forum Members";
-  if (/CASE|DISCIPLINARY|EVIDENCE|FINDINGS|DECISION|INVESTIGATOR|RESOLVER/.test(token)) {
-    return "Disciplinary Cases";
-  }
-  if (/INFORMATION|FORWARDED_TO_LEADERSHIP|PRESIDENT_APPROVED/.test(token)) {
-    return "Information Flow";
-  }
-  if (/CAMPUS/.test(token)) return "Campus Management";
-  if (/REPORT/.test(token)) return "Reports";
-  if (/MESSAGE|CHAT/.test(token)) return "Messaging";
-  if (/PROFILE/.test(token)) return "Profile";
-  if (/CUSTOM_FIELD|EXPORT|AUDIT/.test(token)) return "System & Audit";
-  return "General Activity";
+function humanizeFieldKey(key: string): string {
+  if (FIELD_LABELS[key]) return FIELD_LABELS[key];
+  return key
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .replace(/^./, (c) => c.toUpperCase());
 }
 
-function str(detail: Record<string, unknown> | null, ...keys: string[]): string | undefined {
-  if (!detail) return undefined;
-  for (const key of keys) {
-    const value = detail[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
-export function formatAuditEvent(entry: {
-  action: string;
-  entityType?: string | null;
-  detail?: unknown;
-  actorName?: string | null;
-}): FormattedAuditEvent {
-  const action = entry.action.toUpperCase();
-  const detail = asRecord(entry.detail);
-  const category = categoryForAction(action, entry.entityType ?? undefined);
-  const changes: AuditChangeItem[] = [];
-  const attributes: AuditDetailAttribute[] = [];
-
-  const changesObj = asRecord(detail?.changes);
-  if (changesObj) {
-    for (const [field, rawChange] of Object.entries(changesObj)) {
-      const pair = asRecord(rawChange);
-      if (pair && ("before" in pair || "after" in pair || "from" in pair || "to" in pair)) {
-        changes.push({
-          field: humanizeKey(field),
-          from: formatScalar(pair.before ?? pair.from),
-          to: formatScalar(pair.after ?? pair.to),
-        });
+function formatReadableValue(key: string, value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") {
+    if (key.toLowerCase().includes("status") || key === "decision") {
+      return humanizeStatus(value);
+    }
+    if (key.toLowerCase().includes("until") || key.toLowerCase().includes("at")) {
+      const parsed = new Date(value);
+      if (!Number.isNaN(parsed.getTime()) && value.includes("T")) {
+        return parsed.toLocaleString();
       }
     }
+    return value;
   }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => (typeof item === "string" || typeof item === "number" ? String(item) : null))
+      .filter((item): item is string => Boolean(item));
+    return items.length > 0 ? items.map((item) => humanizeFieldKey(item)).join(", ") : null;
+  }
+  return null;
+}
 
-  let title = humanizeAction(action);
+export function auditCategoryFor(action: string, entityType?: string): string {
+  if (ACTION_CATEGORIES[action]) return ACTION_CATEGORIES[action];
+  if (action.startsWith("CASE_") || entityType === "DisciplinaryCase") return "Disciplinary Cases";
+  if (action.startsWith("STUDENT_") || entityType === "Student") return "Peace Forum Members";
+  if (action.startsWith("INFORMATION_") || entityType === "InformationSubmission") return "Information Flow";
+  if (action.startsWith("REPORT_") || entityType === "Report") return "Reports";
+  if (action.startsWith("CAMPUS_") || entityType === "Campus") return "Campus Management";
+  if (action.startsWith("DELEGATION_") || entityType === "Delegation") return "Delegations";
+  if (action.startsWith("ACCOUNT_REQUEST_") || entityType === "UserAccountRequest") return "Account Approvals";
+  if (action.startsWith("USER_") || entityType === "User") return "Account Lifecycle";
+  return "System Activity";
+}
+
+export function auditActionTitle(action: string): string {
+  return ACTION_TITLES[action] ?? humanizeCode(action);
+}
+
+export function formatAuditEntry(
+  action: string,
+  detailValue: unknown,
+  entityType?: string,
+): FormattedAuditDetail {
+  const detail = asRecord(detailValue);
+  const category = auditCategoryFor(action, entityType);
+  const actionLabel = auditActionTitle(action);
+  const changes: Array<{ label: string; value: string }> = [];
+
+  const prevRole = readString(detail, "previousRole");
+  const nextRole = readString(detail, "newRole") ?? readString(detail, "role");
+  const prevStatus = readString(detail, "previousStatus");
+  const nextStatus = readString(detail, "newStatus") ?? readString(detail, "status");
+  const username = readString(detail, "username");
+  const reason = readString(detail, "reason") ?? readString(detail, "note");
+  const title = readString(detail, "title");
+  const prevTitle = readString(detail, "previousTitle");
+  const newTitle = readString(detail, "newTitle");
+  const campus = readString(detail, "campus");
+
   let summary = "";
 
   switch (action) {
-    case "USER_ROLE_CHANGED":
-    case "USER_ROLE_ASSIGNED": {
-      const prevRole = str(detail, "previousRole", "fromRole", "oldRole", "previousRoleName");
-      const nextRole = str(detail, "newRole", "toRole", "roleName", "role");
-      title = "Account role changed";
+    case "USER_ROLE_CHANGED": {
       if (prevRole && nextRole) {
         summary = `Account role changed from ${prevRole} to ${nextRole}.`;
-        changes.push({ field: "Role", from: prevRole, to: nextRole });
       } else if (nextRole) {
         summary = `Account role assigned as ${nextRole}.`;
-        changes.push({ field: "Role", to: nextRole });
       } else {
-        summary = "Account role assignment updated.";
+        summary = "Account role updated.";
       }
-      const reason = str(detail, "reason");
-      if (reason) attributes.push({ label: "Reason", value: reason });
+      if (prevRole) changes.push({ label: "Previous role", value: prevRole });
+      if (nextRole) changes.push({ label: "New role", value: nextRole });
+      if (reason) changes.push({ label: "Reason", value: reason });
       break;
     }
-
-    case "USERNAME_CHANGED": {
-      const prev = str(detail, "previousUsername", "previous", "before");
-      const next = str(detail, "newUsername", "username", "after");
-      title = "Username changed";
-      if (prev && next) {
-        summary = `Account username changed from @${prev} to @${next}.`;
-        changes.push({ field: "Username", from: `@${prev}`, to: `@${next}` });
-      } else {
-        summary = "Account username was updated.";
-      }
-      break;
-    }
-
-    case "USER_SUSPENDED": {
-      title = "Account suspended";
-      const prev = str(detail, "previousStatus") ?? "Active";
-      summary = `Account status changed from ${prev} to Suspended.`;
-      changes.push({ field: "Status", from: prev, to: "SUSPENDED" });
-      const reason = str(detail, "reason");
-      if (reason) attributes.push({ label: "Reason", value: reason });
-      break;
-    }
-
+    case "USER_SUSPENDED":
     case "USER_ACTIVATED":
-    case "USER_AUTHORIZED_ACTIVATED": {
-      title = "Account activated";
-      const role = str(detail, "roleName", "role");
-      summary = role
-        ? `Account activated and provisioned with the ${role} role.`
-        : "User account was activated.";
-      changes.push({ field: "Status", to: "ACTIVE" });
-      break;
-    }
-
+    case "USER_DEACTIVATED":
+    case "USER_ARCHIVED":
+    case "USER_AUTHORIZED_ACTIVATED":
     case "USER_REJECTED": {
-      title = "Account request rejected";
-      const reason = str(detail, "reason");
-      summary = reason
-        ? `Account request was rejected: ${reason}.`
-        : "Account request was rejected.";
-      if (reason) attributes.push({ label: "Reason", value: reason });
+      const target = username ? `@${username}` : "Account";
+      if (prevStatus && nextStatus) {
+        summary = `${target} status changed from ${humanizeStatus(prevStatus)} to ${humanizeStatus(nextStatus)}.`;
+      } else if (nextStatus) {
+        summary = `${target} status updated to ${humanizeStatus(nextStatus)}.`;
+      } else {
+        summary = `${actionLabel}.`;
+      }
+      if (nextRole) changes.push({ label: "Role", value: nextRole });
+      if (reason) changes.push({ label: "Reason", value: reason });
       break;
     }
-
-    case "USER_UPDATED": {
-      title = "Account details updated";
-      summary =
-        changes.length > 0
-          ? `Updated ${changes.map((item) => item.field.toLowerCase()).join(", ")}.`
-          : "User account profile details were updated.";
-      break;
-    }
-
     case "ACCOUNT_REQUEST_SUBMITTED":
-    case "SUBMITTED": {
-      const targetRole = str(detail, "requestedRole", "roleName", "role");
-      const cat = str(detail, "category");
-      if (cat || entry.entityType === "InformationSubmission") {
-        title = "Information submitted";
-        summary = cat
-          ? `Submitted ${cat.toLowerCase()} for review.`
-          : "Submitted a new Peace Forum information item.";
-      } else {
-        title = "Account request submitted";
-        summary = targetRole
-          ? `Submitted account creation request for ${targetRole}.`
-          : "Submitted a new account creation request for approval.";
-      }
-      break;
-    }
-
     case "ACCOUNT_REQUEST_RESUBMITTED":
-    case "RESUBMITTED": {
-      title = entry.entityType === "InformationSubmission" ? "Information resubmitted" : "Account request resubmitted";
-      summary =
-        entry.entityType === "InformationSubmission"
-          ? "Updated and resubmitted information after feedback."
-          : "Updated and resubmitted account creation request after correction feedback.";
-      break;
-    }
-
-    case "FORWARDED_TO_PRESIDENT": {
-      title = "Disciplinary case forwarded";
-      const caseNum = str(detail, "caseNumber");
-      const reason = str(detail, "forwardReason", "reason");
-      summary = caseNum
-        ? `Disciplinary case ${caseNum} was forwarded to the University President.`
-        : "Disciplinary case was forwarded to the University President.";
-      if (reason) attributes.push({ label: "Reason", value: reason });
-      break;
-    }
-
-    case "CASE_STATUS_CHANGED": {
-      title = "Case status changed";
-      const prev = str(detail, "previousStatus", "from");
-      const next = str(detail, "newStatus", "to", "status");
-      if (prev && next) {
-        summary = `Case status changed from ${prev} to ${next}.`;
-        changes.push({ field: "Status", from: prev, to: next });
-      } else {
-        summary = "Disciplinary case status updated.";
+    case "ACCOUNT_REQUEST_APPROVED":
+    case "ACCOUNT_REQUEST_REJECTED":
+    case "ACCOUNT_REQUEST_RETURNED_FOR_CORRECTION": {
+      const verb =
+        action === "ACCOUNT_REQUEST_SUBMITTED"
+          ? "submitted"
+          : action === "ACCOUNT_REQUEST_RESUBMITTED"
+            ? "resubmitted"
+            : action === "ACCOUNT_REQUEST_APPROVED"
+              ? "approved"
+              : action === "ACCOUNT_REQUEST_REJECTED"
+                ? "rejected"
+                : "returned for correction";
+      const subject = username ? `@${username}` : "applicant";
+      const rolePart = nextRole ? ` for ${nextRole}` : "";
+      summary = `Account request for ${subject}${rolePart} was ${verb}.`;
+      if (campus) changes.push({ label: "Campus", value: campus });
+      if (prevStatus && nextStatus) {
+        changes.push({
+          label: "Request status",
+          value: `${humanizeStatus(prevStatus)} → ${humanizeStatus(nextStatus)}`,
+        });
       }
-      const reason = str(detail, "reason", "note");
-      if (reason) attributes.push({ label: "Reason", value: reason });
+      if (reason) changes.push({ label: "Reason", value: reason });
       break;
     }
-
-    case "CASE_REGISTERED": {
-      title = "Disciplinary case registered";
-      const caseNum = str(detail, "caseNumber");
-      summary = caseNum
-        ? `Registered disciplinary case ${caseNum}.`
-        : "Registered a new disciplinary case.";
+    case "CAMPUS_CREATED":
+    case "CAMPUS_UPDATED":
+    case "CAMPUS_ACTIVATED":
+    case "CAMPUS_DEACTIVATED": {
+      const code = readString(detail, "code");
+      const name = readString(detail, "name");
+      const label = name ? (code ? `${name} (${code})` : name) : code ?? "Campus";
+      const verb =
+        action === "CAMPUS_CREATED"
+          ? "created"
+          : action === "CAMPUS_ACTIVATED"
+            ? "activated"
+            : action === "CAMPUS_DEACTIVATED"
+              ? "deactivated"
+              : "updated";
+      summary = `Campus ${label} was ${verb}.`;
       break;
     }
-
+    case "POSITION_TITLE_CHANGED":
+    case "POSITION_UPDATED":
+    case "POSITION_DESCRIPTION_CHANGED": {
+      if (prevTitle && newTitle && prevTitle !== newTitle) {
+        summary = `Position title changed from "${prevTitle}" to "${newTitle}".`;
+      } else {
+        summary = "Vice President position details were updated.";
+      }
+      break;
+    }
+    case "POSITION_ASSIGNED":
+    case "POSITION_REASSIGNED": {
+      const assignedUsername = readString(detail, "assignedUsername");
+      summary = assignedUsername
+        ? `Vice President position assigned to @${assignedUsername}.`
+        : "Vice President position assignment updated.";
+      if (reason) changes.push({ label: "Reason", value: reason });
+      break;
+    }
+    case "PEACE_FORUM_PRESIDENT_SUCCESSION": {
+      const pred = readString(detail, "predecessorUsername");
+      const succ = readString(detail, "successorUsername");
+      summary =
+        pred && succ
+          ? `Peace Forum Presidency transferred from @${pred} to @${succ}.`
+          : "Peace Forum Presidency transferred.";
+      if (reason) changes.push({ label: "Reason", value: reason });
+      break;
+    }
     case "INFORMATION_SUBMITTED":
-      title = "Information submitted";
-      summary = "Submitted new Peace Forum information to the workspace.";
-      break;
-
     case "INFORMATION_RESUBMITTED":
-      title = "Information resubmitted";
-      summary = "Resubmitted corrected information for Peace Forum review.";
-      break;
-
     case "INFORMATION_APPROVED":
-      title = "Information approved";
-      summary = "Approved Peace Forum information submission.";
-      break;
-
     case "INFORMATION_REJECTED":
     case "INFORMATION_RETURNED":
-    case "INFORMATION_DETAILS_REQUESTED": {
-      title = humanizeAction(action);
-      const note = str(detail, "note");
-      summary = note ? `${title}: ${note}` : `${title}.`;
-      break;
-    }
-
+    case "INFORMATION_DETAILS_REQUESTED":
     case "INFORMATION_FORWARDED":
-    case "FORWARDED_TO_LEADERSHIP": {
-      title = "Information forwarded to leadership";
-      const infoTitle = str(detail, "title");
-      const note = str(detail, "note");
-      summary = infoTitle
-        ? `Peace Forum President formally forwarded "${infoTitle}" to University Leadership.`
-        : "Information formally forwarded to University Leadership.";
-      if (note) attributes.push({ label: "Note", value: note });
+    case "INFORMATION_UNIVERSITY_APPROVED": {
+      const itemLabel = title ? `"${title}"` : "Information submission";
+      const verb =
+        action === "INFORMATION_SUBMITTED"
+          ? "was submitted"
+          : action === "INFORMATION_RESUBMITTED"
+            ? "was resubmitted"
+            : action === "INFORMATION_APPROVED"
+              ? "was approved by Peace Forum leadership"
+              : action === "INFORMATION_REJECTED"
+                ? "was rejected"
+                : action === "INFORMATION_RETURNED"
+                  ? "was returned for correction"
+                  : action === "INFORMATION_DETAILS_REQUESTED"
+                    ? "had additional details requested"
+                    : action === "INFORMATION_FORWARDED"
+                      ? "was formally forwarded to university leadership"
+                      : "was approved by the University President and distributed";
+      summary = `${itemLabel} ${verb}.`;
+      const categoryVal = readString(detail, "category");
+      const priorityVal = readString(detail, "priority");
+      if (categoryVal) changes.push({ label: "Category", value: categoryVal });
+      if (priorityVal) changes.push({ label: "Priority", value: humanizeStatus(priorityVal) });
+      if (reason) changes.push({ label: "Note", value: reason });
       break;
     }
-
-    case "INFORMATION_PRESIDENT_APPROVED":
-    case "PRESIDENT_APPROVED_DISTRIBUTED": {
-      title = "Forwarded information distributed";
-      const infoTitle = str(detail, "title");
-      const count = typeof detail?.recipientCount === "number" ? detail.recipientCount : undefined;
-      summary = infoTitle
-        ? `University President approved and distributed "${infoTitle}"${count ? ` to ${count} recipient(s)` : ""}.`
-        : "University President approved and distributed forwarded information.";
+    case "EXECUTIVE_DIRECTORY_ACCESSED": {
+      const returned = readString(detail, "returned");
+      summary = returned
+        ? `Viewed Peace Forum members directory (${returned} member${returned === "1" ? "" : "s"}).`
+        : "Viewed Peace Forum members directory.";
       break;
     }
-
-    case "CAMPUS_CREATED": {
-      title = "Campus created";
-      const code = str(detail, "code");
-      const name = str(detail, "name");
-      summary = name ? `Created campus ${name}${code ? ` (${code})` : ""}.` : "Created a new campus.";
+    case "USERS_EXPORTED": {
+      const format = readString(detail, "format");
+      const rowCount = readString(detail, "rowCount");
+      summary = `Exported ${rowCount ?? "authorized"} user account record${rowCount === "1" ? "" : "s"}${format ? ` as ${format.toUpperCase()}` : ""}.`;
       break;
     }
-
-    case "CAMPUS_UPDATED": {
-      title = "Campus updated";
-      const name = str(detail, "name");
-      if (typeof detail?.isActive === "boolean" && detail.previousActive !== undefined) {
-        const from = detail.previousActive ? "Active" : "Inactive";
-        const to = detail.isActive ? "Active" : "Inactive";
-        changes.push({ field: "Campus status", from, to });
-        summary = `${name ?? "Campus"} status changed from ${from} to ${to}.`;
-      } else {
-        summary = name ? `Updated details for campus ${name}.` : "Updated campus settings.";
-      }
+    case "PROFILE_UPDATED": {
+      const fieldsVal = detail?.fields;
+      const readableFields = formatReadableValue("fields", fieldsVal);
+      summary = readableFields
+        ? `Updated profile details (${readableFields}).`
+        : "Updated profile details.";
       break;
     }
-
-    case "STUDENT_REGISTERED": {
-      title = "Member record registered";
-      const studentId = str(detail, "studentId");
-      const fullName = str(detail, "fullName");
-      summary = fullName
-        ? `Registered ${fullName}${studentId ? ` (${studentId})` : ""}.`
-        : "Registered a new student member record.";
-      break;
-    }
-
-    case "STUDENT_UPDATED": {
-      title = "Member record updated";
-      const fields = Array.isArray(detail?.fields) ? detail.fields.map(String) : [];
+    case "LOGIN": {
       summary =
-        changes.length > 0
-          ? `Updated ${changes.map((item) => item.field.toLowerCase()).join(", ")}.`
-          : fields.length > 0
-            ? `Updated fields: ${fields.map(humanizeKey).join(", ")}.`
-            : "Updated student member record.";
+        prevStatus === "LOCKED"
+          ? "Signed in and automatically unlocked account."
+          : "Signed in to account.";
       break;
     }
-
-    case "REPORT_STATUS_CHANGED": {
-      title = "Report status changed";
-      const prev = str(detail, "previousStatus");
-      const next = str(detail, "newStatus");
-      if (prev && next) {
-        summary = `Report status changed from ${prev} to ${next}.`;
-        changes.push({ field: "Report status", from: prev, to: next });
-      } else {
-        summary = "Updated report status.";
-      }
-      break;
-    }
-
-    case "ROLE_PERMISSIONS_CHANGED": {
-      title = "Role permissions updated";
-      const roleName = str(detail, "roleName") ?? "role";
-      const added = Array.isArray(detail?.addedPermissionIds) ? detail.addedPermissionIds.length : 0;
-      const removed = Array.isArray(detail?.removedPermissionIds) ? detail.removedPermissionIds.length : 0;
-      const reason = str(detail, "reason");
-      summary = `Updated permissions for ${roleName} (+${added} added, -${removed} removed).`;
-      if (reason) attributes.push({ label: "Reason", value: reason });
-      break;
-    }
-
-    case "LOGIN":
-      title = "Signed in";
-      summary = "Signed into the DUPFIMS portal.";
-      break;
-
     case "LOGIN_FAILED": {
-      title = "Sign-in failed";
-      const reason = str(detail, "reason");
-      summary = reason ? `Failed sign-in attempt (${reason}).` : "Failed sign-in attempt recorded.";
+      const attempts = readString(detail, "attempts");
+      summary = attempts
+        ? `Failed sign-in attempt (attempt ${attempts}).`
+        : "Failed sign-in attempt.";
       break;
     }
-
-    case "LOGOUT":
-      title = "Signed out";
-      summary = "Signed out of the current session.";
-      break;
-
-    case "AUDIT_LOGS_ACCESSED": {
-      title = "Audit log viewed";
-      const returned = typeof detail?.returned === "number" ? detail.returned : undefined;
-      summary =
-        returned !== undefined
-          ? `Reviewed audit log history (${returned} matching entries).`
-          : "Reviewed audit log history.";
+    case "ACCOUNT_LOCKED": {
+      const until = formatReadableValue("lockedUntil", detail?.lockedUntil);
+      summary = until
+        ? `Account temporarily locked until ${until} after repeated failed sign-in attempts.`
+        : "Account temporarily locked after repeated failed sign-in attempts.";
       break;
     }
-
     default: {
-      summary = `${title} recorded.`;
-      break;
-    }
-  }
-
-  if (detail) {
-    const skipKeys = new Set([
-      "changes",
-      "previousRole",
-      "fromRole",
-      "oldRole",
-      "previousRoleName",
-      "newRole",
-      "toRole",
-      "previousStatus",
-      "newStatus",
-      "previousPermissionIds",
-      "newPermissionIds",
-      "addedPermissionIds",
-      "removedPermissionIds",
-      "filters",
-    ]);
-    for (const [key, value] of Object.entries(detail)) {
-      if (skipKeys.has(key) || value === undefined || value === null || value === "") continue;
-      if (attributes.some((item) => item.label === humanizeKey(key))) continue;
-      const formatted = formatScalar(value);
-      if (formatted && formatted !== "None") {
-        attributes.push({ label: humanizeKey(key), value: formatted });
+      if (prevStatus && nextStatus && prevStatus !== nextStatus) {
+        summary = `${actionLabel}: status changed from ${humanizeStatus(prevStatus)} to ${humanizeStatus(nextStatus)}.`;
+      } else if (title) {
+        summary = `${actionLabel}: "${title}".`;
+      } else {
+        summary = `${actionLabel}.`;
       }
+      if (detail) {
+        for (const [key, value] of Object.entries(detail)) {
+          if (HIDDEN_TECHNICAL_KEYS.has(key) || key.endsWith("Id")) continue;
+          const formatted = formatReadableValue(key, value);
+          if (!formatted) continue;
+          changes.push({ label: humanizeFieldKey(key), value: formatted });
+        }
+      }
+      break;
     }
   }
 
   return {
     category,
-    title,
+    actionLabel,
     summary,
-    changes,
-    attributes: attributes.slice(0, 6),
+    changes: changes.slice(0, 5),
   };
 }

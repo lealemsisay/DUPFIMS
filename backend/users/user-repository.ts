@@ -211,7 +211,7 @@ export async function updateUserRecord(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Pending or rejected account requests must be decided through account approvals.",
+        "Only the University President can decide account requests.",
       );
     }
     await transaction.user.update({
@@ -278,7 +278,7 @@ export async function renameUserRecord(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Pending or rejected account requests must be decided through account approvals.",
+        "Only the University President can decide account requests.",
       );
     }
     const conflictingUser = await transaction.user.findFirst({
@@ -334,17 +334,17 @@ export async function changeUserRole(
   organizationalUnitId: string | null,
   reason?: string,
 ) {
-  const updatedUser = await prisma.$transaction(async (transaction) => {
+  const updated = await prisma.$transaction(async (transaction) => {
     const current = await transaction.user.findUnique({
       where: { id: userId },
-      select: { status: true, fullName: true, username: true },
+      select: { status: true },
     });
     if (
       current?.status === "PENDING_AUTHORIZATION" ||
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Pending or rejected account requests must be decided through account approvals.",
+        "Only the authorized approver can decide pending account requests.",
       );
     }
     const previousRoles = await transaction.userRole.findMany({
@@ -392,31 +392,31 @@ export async function changeUserRole(
         },
       },
     });
-
-    const universityPresident = await transaction.user.findFirst({
+    const updatedUser = await transaction.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: userSelect,
+    });
+    const universityPresidents = await transaction.user.findMany({
       where: {
         status: "ACTIVE",
         roles: { some: { role: { name: "University President" } } },
       },
       select: { id: true },
     });
-    if (universityPresident && current) {
-      const previousLabel = previousRoleNames[0] ?? "Unassigned";
+    const previousRoleLabel = previousRoleNames[0] ?? "Unassigned";
+    const eventStamp = Date.now();
+    for (const president of universityPresidents) {
       await enqueueNotification(transaction, {
-        dedupeKey: `user-role-changed:${userId}:${roleId}:${Date.now()}`,
-        recipientId: universityPresident.id,
-        title: "User role changed",
-        message: `${current.fullName} (@${current.username}) role changed from ${previousLabel} to ${roleName}${reason ? `: ${reason}` : "."}`,
+        dedupeKey: `user-role-changed:${userId}:${roleId}:${eventStamp}:${president.id}`,
+        recipientId: president.id,
+        title: "Account role changed",
+        message: `${updatedUser.fullName} (@${updatedUser.username}) role changed from ${previousRoleLabel} to ${roleName}.`,
       });
     }
-
-    return transaction.user.findUniqueOrThrow({
-      where: { id: userId },
-      select: userSelect,
-    });
+    return updatedUser;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   await processNotificationOutbox();
-  return updatedUser;
+  return updated;
 }
 
 export async function changeUserStatus(
@@ -424,21 +424,17 @@ export async function changeUserStatus(
   userId: string,
   status: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "ARCHIVED",
 ) {
-  const updatedUser = await prisma.$transaction(async (transaction) => {
-    // Phase 1A: no ordinary user-management path may activate, reopen or alter
-    // accounts awaiting authorization (or rejected accounts). Only
-    // `decideAccountRequest`, called after authorized verification, may set
-    // PENDING_AUTHORIZATION -> ACTIVE. Blocks System Administrator bypass too.
+  const updated = await prisma.$transaction(async (transaction) => {
     const current = await transaction.user.findUnique({
       where: { id: userId },
       select: { status: true },
     });
     if (current?.status === "PENDING_AUTHORIZATION" || current?.status === "REJECTED") {
       throw new AccountAuthorizationError(
-        "Pending or rejected account requests must be decided through account approvals.",
+        "Only the authorized approver can decide pending account requests.",
       );
     }
-    const updated = await transaction.user.update({
+    const updatedUser = await transaction.user.update({
       where: { id: userId },
       data: { status },
       select: userSelect,
@@ -459,30 +455,37 @@ export async function changeUserStatus(
                 : "USER_DEACTIVATED",
         entityType: "User",
         entityId: userId,
-        detail: { status, previousStatus: current?.status ?? null },
+        detail: {
+          status,
+          previousStatus: current?.status ?? null,
+          newStatus: status,
+        },
       },
     });
     if (status === "SUSPENDED") {
-      const universityPresident = await transaction.user.findFirst({
+      const universityPresidents = await transaction.user.findMany({
         where: {
           status: "ACTIVE",
           roles: { some: { role: { name: "University President" } } },
         },
         select: { id: true },
       });
-      if (universityPresident) {
+      const eventStamp = Date.now();
+      for (const president of universityPresidents) {
         await enqueueNotification(transaction, {
-          dedupeKey: `user-suspended:${userId}:${Date.now()}`,
-          recipientId: universityPresident.id,
+          dedupeKey: `user-suspended:${userId}:${eventStamp}:${president.id}`,
+          recipientId: president.id,
           title: "Account suspended",
-          message: `Account ${updated.fullName} (@${updated.username}) has been suspended.`,
+          message: `${updatedUser.fullName} (@${updatedUser.username}) account was suspended.`,
         });
       }
     }
-    return updated;
+    return updatedUser;
   });
-  await processNotificationOutbox();
-  return updatedUser;
+  if (status === "SUSPENDED") {
+    await processNotificationOutbox();
+  }
+  return updated;
 }
 
 export const LOGIN_LOCKOUT_THRESHOLD = 5;
@@ -578,7 +581,7 @@ export async function resetUserPassword(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Pending or rejected account requests must be decided through account approvals.",
+        "Only the University President can decide account requests.",
       );
     }
     const updated = await transaction.user.update({

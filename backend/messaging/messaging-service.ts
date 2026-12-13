@@ -331,69 +331,6 @@ export async function listConversations(
   };
 }
 
-export async function getUnreadMessageSummary(userId: string) {
-  const conversations = await prisma.conversation.findMany({
-    where: { participants: { some: { userId } } },
-    include: conversationInclude,
-    orderBy: { updatedAt: "desc" },
-    take: 100,
-  });
-
-  const summaries = await Promise.all(
-    conversations.map(async (conversation) => {
-      const membership = conversation.participants.find(
-        (participant) => participant.userId === userId,
-      );
-      const lastReadAt = membership?.lastReadAt ?? new Date(0);
-      const [unreadCount, latestUnread] = await Promise.all([
-        prisma.chatMessage.count({
-          where: {
-            conversationId: conversation.id,
-            senderId: { not: userId },
-            status: "APPROVED",
-            createdAt: { gt: lastReadAt },
-          },
-        }),
-        prisma.chatMessage.findFirst({
-          where: {
-            conversationId: conversation.id,
-            senderId: { not: userId },
-            status: "APPROVED",
-            createdAt: { gt: lastReadAt },
-          },
-          include: messageInclude,
-          orderBy: { createdAt: "desc" },
-        }),
-      ]);
-      if (unreadCount === 0 || !latestUnread) return null;
-      const senderParticipant = conversation.participants.find(
-        (p) => p.userId === latestUnread.sender.id,
-      );
-      return {
-        conversationId: conversation.id,
-        type: conversation.type,
-        displayName: conversationTitle(conversation, userId),
-        unreadCount,
-        messageId: latestUnread.id,
-        senderId: latestUnread.sender.id,
-        senderName: latestUnread.sender.fullName,
-        senderHasPhoto: Boolean(senderParticipant?.user.profilePhotoUpdatedAt),
-        preview: latestUnread.body.slice(0, 120),
-        createdAt: latestUnread.createdAt.toISOString(),
-      };
-    }),
-  );
-
-  const items = summaries
-    .filter((item): item is NonNullable<typeof item> => item !== null)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-  return {
-    unreadTotal: items.reduce((sum, item) => sum + item.unreadCount, 0),
-    items,
-  };
-}
-
 export async function getConversation(
   userId: string,
   conversationId: string,
@@ -868,21 +805,6 @@ export async function sendChatMessage(
       });
       await notifyApprovers(tx, created.id, sender.fullName, preview);
     } else {
-      const senderRoles = await tx.userRole.findMany({
-        where: { userId: actorId },
-        select: { role: { select: { name: true } } },
-      });
-      const senderIsUniversityPresident = senderRoles.some(
-        ({ role }) => role.name === "University President",
-      );
-      if (!senderIsUniversityPresident) {
-        await enqueueNotification(tx, {
-          dedupeKey: `chat-message-sent:${created.id}:${actorId}`,
-          recipientId: actorId,
-          title: "Message sent",
-          message: `Your message "${preview.slice(0, 80)}" was sent.`,
-        });
-      }
       await notifyParticipants(
         tx,
         conversationId,
@@ -896,7 +818,6 @@ export async function sendChatMessage(
   });
   await processNotificationOutbox();
 
-  await processNotificationOutbox();
   return serializeMessage(message);
 }
 
@@ -1023,7 +944,6 @@ export async function decidePendingMessage(
   });
   await processNotificationOutbox();
 
-  await processNotificationOutbox();
   return serializeMessage(updated);
 }
 
@@ -1063,32 +983,3 @@ export async function getChatAttachment(
   }
   return attachment;
 }
-
-export async function getParticipantPhoto(actorId: string, targetUserId: string) {
-  const user = await prisma.user.findUnique({
-    where: { id: targetUserId },
-    select: {
-      id: true,
-      status: true,
-      profilePhoto: true,
-      profilePhotoMimeType: true,
-      profilePhotoUpdatedAt: true,
-      roles: { select: { role: { select: { name: true } } } },
-    },
-  });
-  if (!user || !user.profilePhoto || !user.profilePhotoMimeType) {
-    throw new MessagingError("Profile photo not found.", 404, "PHOTO_NOT_FOUND");
-  }
-  if (user.id !== actorId) {
-    const isSystemAdmin = user.roles.some(({ role }) => role.name === "System Administrator");
-    if (isSystemAdmin || user.status !== "ACTIVE") {
-      throw new MessagingError("Profile photo not found.", 404, "PHOTO_NOT_FOUND");
-    }
-  }
-  return {
-    data: user.profilePhoto,
-    mimeType: user.profilePhotoMimeType,
-    updatedAt: user.profilePhotoUpdatedAt,
-  };
-}
-

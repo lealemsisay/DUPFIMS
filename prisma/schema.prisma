@@ -133,7 +133,6 @@ model User {
   studentHistoryEntries           StudentHistory[]                 @relation("StudentHistoryActor")
   createdCases                    DisciplinaryCase[]               @relation("CaseCreatedBy")
   updatedCases                    DisciplinaryCase[]               @relation("CaseUpdatedBy")
-  forwardedCases                  DisciplinaryCase[]               @relation("CaseForwardedToPresident")
   deletedCases                    DisciplinaryCase[]               @relation("CaseDeletedBy")
   caseForwardsSent                CaseForward[]                    @relation("CaseForwardSender")
   caseForwardsReceived            CaseForward[]                    @relation("CaseForwardRecipient")
@@ -150,8 +149,9 @@ model User {
   createdCustomFields             RegistrationCustomField[]        @relation("CustomFieldCreatedBy")
   customFieldAnswers              CustomFieldAnswer[]
   informationHistory              InformationHistory[]             @relation("InformationHistoryActor")
-  forwardedInformation            InformationSubmission[]          @relation("InformationForwardedBy")
-  approvedForwardedInformation    InformationSubmission[]          @relation("InformationPresidentApprovedBy")
+  approvedInformation             InformationSubmission[]          @relation("SubmissionApprover")
+  forwardedInformation            InformationSubmission[]          @relation("SubmissionForwarder")
+  presidentApprovedInformation    InformationSubmission[]          @relation("SubmissionPresidentApprover")
 }
 
 model UniversityVicePresidentPosition {
@@ -441,9 +441,6 @@ model DisciplinaryCase {
   resolvedAt      DateTime?
   createdById     String?
   updatedById     String?
-  forwardedToPresidentAt   DateTime?
-  forwardedToPresidentById String?
-  forwardReason            String?
   deletedAt       DateTime?
   deletedById     String?
   createdAt       DateTime               @default(now())
@@ -452,7 +449,6 @@ model DisciplinaryCase {
   campus          Campus                 @relation(fields: [campusId], references: [id], onDelete: Restrict)
   createdBy       User?                  @relation("CaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedBy       User?                  @relation("CaseUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  forwardedToPresidentBy User?           @relation("CaseForwardedToPresident", fields: [forwardedToPresidentById], references: [id], onDelete: SetNull)
   deletedBy       User?                  @relation("CaseDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
   history         CaseHistory[]
   evidence        CaseEvidence[]
@@ -466,7 +462,6 @@ model DisciplinaryCase {
   @@index([caseType])
   @@index([incidentDate])
   @@index([createdById])
-  @@index([forwardedToPresidentAt])
   @@index([deletedAt])
 }
 
@@ -543,31 +538,35 @@ model CaseResolver {
 }
 
 model InformationSubmission {
-  id                    String               @id @default(cuid())
-  title                 String
-  content               String
-  category              String               @default("General")
-  priority              InformationPriority  @default(NORMAL)
-  status                InformationStatus    @default(PENDING)
-  campusId              String
-  createdById           String
-  forwardedAt           DateTime?
-  forwardedById         String?
-  forwardNote           String?
-  presidentApprovedAt   DateTime?
-  presidentApprovedById String?
-  distributedToUserIds  String[]             @default([])
-  createdAt             DateTime             @default(now())
-  updatedAt             DateTime             @updatedAt
-  campus                Campus               @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  createdBy             User                 @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  forwardedBy           User?                @relation("InformationForwardedBy", fields: [forwardedById], references: [id], onDelete: SetNull)
-  presidentApprovedBy   User?                @relation("InformationPresidentApprovedBy", fields: [presidentApprovedById], references: [id], onDelete: SetNull)
-  history               InformationHistory[]
+  id                     String               @id @default(cuid())
+  title                  String
+  content                String
+  category               String               @default("General")
+  priority               InformationPriority  @default(NORMAL)
+  status                 InformationStatus    @default(PENDING)
+  campusId               String
+  createdById            String
+  approvedById           String?
+  approvedAt             DateTime?
+  forwardedToLeadership  Boolean              @default(false)
+  forwardedAt            DateTime?
+  forwardedById          String?
+  forwardNote            String?
+  presidentApprovedAt    DateTime?
+  presidentApprovedById  String?
+  presidentApprovalNote  String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  campus                 Campus               @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  createdBy              User                 @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy             User?                @relation("SubmissionApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  forwardedBy            User?                @relation("SubmissionForwarder", fields: [forwardedById], references: [id], onDelete: SetNull)
+  presidentApprovedBy    User?                @relation("SubmissionPresidentApprover", fields: [presidentApprovedById], references: [id], onDelete: SetNull)
+  history                InformationHistory[]
 
   @@index([campusId, status])
   @@index([createdById])
-  @@index([forwardedAt])
+  @@index([forwardedToLeadership, presidentApprovedAt])
 }
 
 model InformationHistory {

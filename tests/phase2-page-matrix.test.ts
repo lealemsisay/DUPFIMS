@@ -36,6 +36,7 @@ test("dashboard route access matrix matches each role's permissions", () => {
       // backend restricts the records themselves.
       "audit-logs": true,
       "forwarded-cases": has("case:forwarded:read"),
+      "forwarded-information": has("information:forwarded:read"),
     };
     assert.deepEqual(
       Object.keys(expected).sort(),
@@ -68,21 +69,32 @@ test("university leadership route visibility is intentional and restricted", () 
   assert.equal(canAccessDashboardRoute("audit-logs", chair), true);
   assert.equal(canAccessDashboardRoute("users", chair), true);
   assert.equal(canAccessDashboardRoute("account-approvals", chair), true);
+  assert.equal(canAccessDashboardRoute("account-requests", chair), false);
+  assert.equal(canAccessDashboardRoute("information", chair), false);
+  assert.equal(canAccessDashboardRoute("forwarded-information", chair), true);
   assert.equal(canAccessDashboardRoute("cases", chair), false);
   assert.equal(canAccessDashboardRoute("students", chair), false);
 
   const president = expectedRolePermissions["University President"];
-  assert.equal(canAccessDashboardRoute("cases", president), true);
+  assert.equal(canAccessDashboardRoute("cases", president), false);
   assert.equal(canAccessDashboardRoute("users", president), true);
   assert.equal(canAccessDashboardRoute("campuses", president), true);
-  assert.equal(canAccessDashboardRoute("forwarded-cases", president), true);
+  assert.equal(canAccessDashboardRoute("information", president), false);
+  assert.equal(canAccessDashboardRoute("forwarded-information", president), true);
   assert.equal(canAccessDashboardRoute("account-approvals", president), true);
   assert.equal(canAccessDashboardRoute("audit-logs", president), true);
   assert.equal(canAccessDashboardRoute("reports", president), true);
 
+  const admin = expectedRolePermissions["System Administrator"];
+  assert.equal(canAccessDashboardRoute("campuses", admin), false);
+  assert.equal(canAccessDashboardRoute("information", admin), false);
+  assert.equal(canAccessDashboardRoute("forwarded-information", admin), false);
+
   const standard = expectedRolePermissions["Women Affairs"];
   assert.equal(canAccessDashboardRoute("audit-logs", standard), true);
   assert.equal(canAccessDashboardRoute("cases", standard), true);
+  assert.equal(canAccessDashboardRoute("students", standard), true);
+  assert.equal(canAccessDashboardRoute("information", standard), true);
   assert.equal(canAccessDashboardRoute("users", standard), false);
   assert.equal(canAccessDashboardRoute("account-approvals", standard), false);
 });

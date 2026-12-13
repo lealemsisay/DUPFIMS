@@ -22,41 +22,6 @@ class ProfileError extends Error {
 const photoMimeTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 
-type PhotoMimeType = (typeof photoMimeTypes)[number];
-
-function detectImageMimeType(bytes: Buffer): PhotoMimeType | null {
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return "image/png";
-  }
-  if (bytes.length >= 6) {
-    const header = bytes.subarray(0, 6).toString("ascii");
-    if (header === "GIF87a" || header === "GIF89a") {
-      return "image/gif";
-    }
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
-    bytes.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  return null;
-}
-
 const SYSTEM_ADMIN = "System Administrator";
 const UNIVERSITY_PRESIDENT = "University President";
 const CHAIRMAN = "President's Office Chairman";
@@ -112,9 +77,9 @@ export function canViewProfile(actorId: string, actorRoles: Set<string>, targetI
   // System Administrator is a technical role, not an institutional profile
   // target. Only the System Administrator may view their own profile.
   if (targetRoles.has(SYSTEM_ADMIN)) return false;
-  if (actorRoles.has(UNIVERSITY_PRESIDENT)) return true; // authorized institutional scope; private contact still stripped
+  if (actorRoles.has(UNIVERSITY_PRESIDENT)) return true; // authorized institutional scope; private contact still gated by profile:contact:read
   if (actorRoles.has(CHAIRMAN)) return true; // all except System Administrator
-  if (actorRoles.has(PF_PRESIDENT)) {
+  if ([...actorRoles].some((role) => PF_EXECUTIVE_ROLES.has(role))) {
     return [...targetRoles].some((role) => PF_EXECUTIVE_ROLES.has(role));
   }
   return false;
@@ -184,22 +149,46 @@ async function profileFor(userId: string, includePrivate = true) {
       universityVicePresidentPosition: {
         select: { id: true, positionNumber: true, title: true, description: true },
       },
+      studentRecords: {
+        select: {
+          studentId: true,
+          department: true,
+          block: true,
+          dormitory: true,
+          room: true,
+          campus: { select: { id: true, name: true, code: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+      },
     },
   });
   if (!user) throw new ProfileError("Profile not found.", 404, "PROFILE_NOT_FOUND");
+  const primaryStudent = user.studentRecords[0] ?? null;
+  const campuses =
+    user.campuses.length > 0
+      ? user.campuses.map(({ campus, isPrimary }) => ({ ...campus, isPrimary }))
+      : primaryStudent?.campus
+        ? [{ ...primaryStudent.campus, isPrimary: true }]
+        : [];
   return {
     id: user.id,
     username: user.username,
     email: includePrivate ? user.email : null,
     fullName: user.fullName,
     phoneNumber: includePrivate ? user.phoneNumber : null,
-    status: includePrivate ? user.status : undefined,
+    status: user.status,
     mustChangePassword: includePrivate ? user.mustChangePassword : undefined,
     lastLoginAt: includePrivate ? (user.lastLoginAt?.toISOString() ?? null) : null,
     createdAt: includePrivate ? user.createdAt.toISOString() : undefined,
     updatedAt: includePrivate ? user.updatedAt.toISOString() : undefined,
     hasPhoto: Boolean(user.profilePhotoUpdatedAt),
     photoUpdatedAt: user.profilePhotoUpdatedAt?.toISOString() ?? null,
+    studentId: primaryStudent?.studentId ?? null,
+    department: primaryStudent?.department ?? null,
+    block: primaryStudent?.block ?? null,
+    dormitory: primaryStudent?.dormitory ?? null,
+    room: primaryStudent?.room ?? null,
     roles: user.roles.map(({ role, assignedAt }) => ({
       name: role.name,
       description: includePrivate ? role.description : undefined,
@@ -208,13 +197,11 @@ async function profileFor(userId: string, includePrivate = true) {
         ? [...new Set(role.permissions.map(({ permission }) => permission.key))]
         : [],
     })),
-    campuses: includePrivate
-      ? user.campuses.map(({ campus, isPrimary }) => ({ ...campus, isPrimary }))
-      : [],
-    organizationalUnits: includePrivate
-      ? user.organizationalUnits.map(({ organizationalUnit }) => organizationalUnit)
-      : [],
-    position: includePrivate ? user.universityVicePresidentPosition : null,
+    campuses,
+    organizationalUnits: user.organizationalUnits.map(
+      ({ organizationalUnit }) => organizationalUnit,
+    ),
+    position: user.universityVicePresidentPosition,
   };
 }
 
@@ -282,56 +269,108 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
     }),
   );
 
-  router.get(
-    "/executive-members",
-    run(async (request, response) => {
-      const actor = await actorContext(request.authenticatedUser!.id);
-      if (![...PF_EXECUTIVE_ROLES].some((role) => actor.roles.has(role))) {
-        throw new ProfileError("You are not authorized to view executive members.", 403, "PROFILE_FORBIDDEN");
-      }
-      const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 120) : "";
-      const campusId = typeof request.query.campusId === "string" ? request.query.campusId.trim().slice(0, 64) : "";
-      const requestedRole = typeof request.query.role === "string" ? request.query.role.trim() : "";
-      const roleFilter = PF_EXECUTIVE_ROLES.has(requestedRole) ? requestedRole : "";
+  const listPeaceForumMembers = run(async (request, response) => {
+    const actor = await actorContext(request.authenticatedUser!.id);
+    const allowed =
+      [...PF_EXECUTIVE_ROLES].some((role) => actor.roles.has(role)) ||
+      actor.roles.has(UNIVERSITY_PRESIDENT);
+    if (!allowed) {
+      throw new ProfileError(
+        "You are not authorized to view Peace Forum members.",
+        403,
+        "PROFILE_FORBIDDEN",
+      );
+    }
+    const search =
+      typeof request.query.search === "string"
+        ? request.query.search.trim().slice(0, 120)
+        : "";
+    const campusId =
+      typeof request.query.campusId === "string"
+        ? request.query.campusId.trim().slice(0, 64)
+        : "";
+    const requestedRole =
+      typeof request.query.role === "string" ? request.query.role.trim() : "";
+    const roleFilter = PF_EXECUTIVE_ROLES.has(requestedRole) ? requestedRole : "";
 
-      const roleConditions: Prisma.UserWhereInput[] = [
-        { roles: { some: { role: { name: { in: [...PF_EXECUTIVE_ROLES] } } } } },
-        { roles: { none: { role: { name: SYSTEM_ADMIN } } } },
-      ];
-      if (roleFilter) {
-        roleConditions.push({ roles: { some: { role: { name: roleFilter } } } });
-      }
-      if (search) {
-        roleConditions.push({
-          OR: [
-            { fullName: { contains: search, mode: "insensitive" } },
-            { username: { contains: search, mode: "insensitive" } },
-            { roles: { some: { role: { name: { contains: search, mode: "insensitive" } } } } },
-          ],
-        });
-      }
-      if (campusId) {
-        roleConditions.push({ campuses: { some: { campusId } } });
-      }
-      const users = await prisma.user.findMany({
+    const roleConditions: Prisma.UserWhereInput[] = [
+      { roles: { some: { role: { name: { in: [...PF_EXECUTIVE_ROLES] } } } } },
+      { roles: { none: { role: { name: SYSTEM_ADMIN } } } },
+    ];
+    if (roleFilter) {
+      roleConditions.push({ roles: { some: { role: { name: roleFilter } } } });
+    }
+    if (search) {
+      roleConditions.push({
+        OR: [
+          { fullName: { contains: search, mode: "insensitive" } },
+          { username: { contains: search, mode: "insensitive" } },
+          {
+            roles: {
+              some: { role: { name: { contains: search, mode: "insensitive" } } },
+            },
+          },
+          {
+            studentRecords: {
+              some: {
+                OR: [
+                  { department: { contains: search, mode: "insensitive" } },
+                  { block: { contains: search, mode: "insensitive" } },
+                  { dormitory: { contains: search, mode: "insensitive" } },
+                ],
+              },
+            },
+          },
+        ],
+      });
+    }
+    if (campusId) {
+      roleConditions.push({
+        OR: [
+          { campuses: { some: { campusId } } },
+          { studentRecords: { some: { campusId } } },
+        ],
+      });
+    }
+    const [users, campuses] = await Promise.all([
+      prisma.user.findMany({
         where: {
           status: "ACTIVE",
-          id: { not: actor.id },
           AND: roleConditions,
         },
         select: { id: true, fullName: true },
         orderBy: { fullName: "asc" },
         take: 500,
-      });
-      const members = [];
-      for (const user of users) {
-        members.push(await profileFor(user.id, canViewPrivateContact(actor, user.id)));
-      }
-      await prisma.auditLog.create({ data: { actorId: actor.id, action: "EXECUTIVE_DIRECTORY_ACCESSED", entityType: "User", detail: { filters: { search, campusId, role: roleFilter }, returned: members.length } } });
-      response.setHeader("Cache-Control", "private, no-store");
-      response.json({ members });
-    }),
-  );
+      }),
+      prisma.campus.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true, code: true },
+        orderBy: { name: "asc" },
+      }),
+    ]);
+    const members = [];
+    for (const user of users) {
+      members.push(
+        await profileFor(user.id, canViewPrivateContact(actor, user.id)),
+      );
+    }
+    await prisma.auditLog.create({
+      data: {
+        actorId: actor.id,
+        action: "EXECUTIVE_DIRECTORY_ACCESSED",
+        entityType: "User",
+        detail: {
+          filters: { search, campusId, role: roleFilter },
+          returned: members.length,
+        },
+      },
+    });
+    response.setHeader("Cache-Control", "private, no-store");
+    response.json({ members, campuses });
+  });
+
+  router.get("/executive-members", listPeaceForumMembers);
+  router.get("/peace-forum-members", listPeaceForumMembers);
 
   router.get(
     "/:userId",
@@ -343,7 +382,6 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
         if (!user?.profilePhoto || !user.profilePhotoMimeType) { response.status(404).json({ error: "No profile photo has been uploaded." }); return; }
         response.setHeader("Content-Type", user.profilePhotoMimeType);
         response.setHeader("Cache-Control", "private, no-store");
-        response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Last-Modified", (user.profilePhotoUpdatedAt ?? new Date()).toUTCString());
         response.send(user.profilePhoto); return;
       }
@@ -400,7 +438,6 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
       }
       response.setHeader("Content-Type", user.profilePhotoMimeType);
       response.setHeader("Cache-Control", "private, no-store");
-      response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader(
         "Last-Modified",
         (user.profilePhotoUpdatedAt ?? new Date()).toUTCString(),
@@ -442,21 +479,13 @@ export function createProfileRouter(middleware: ProfileMiddleware) {
       if (data.length === 0 || data.length > MAX_PHOTO_BYTES) {
         throw new ProfileError("Choose an image smaller than 2 MB.", 400, "INVALID_PHOTO");
       }
-      const detectedMime = detectImageMimeType(data);
-      if (!detectedMime || detectedMime !== input.mimeType) {
-        throw new ProfileError(
-          "Upload a valid JPEG, PNG, GIF, or WebP image file.",
-          400,
-          "INVALID_PHOTO",
-        );
-      }
       const userId = request.authenticatedUser!.id;
       await prisma.$transaction(async (tx) => {
         await tx.user.update({
           where: { id: userId },
           data: {
             profilePhoto: data,
-            profilePhotoMimeType: detectedMime,
+            profilePhotoMimeType: input.mimeType,
             profilePhotoUpdatedAt: new Date(),
           },
         });

@@ -158,7 +158,6 @@ export function createAccountRequestRouter(
           getActorId(request),
           actor.canApprove,
           parsed.data,
-          actor.approverScope,
         ),
       });
     }),
@@ -171,7 +170,7 @@ export function createAccountRequestRouter(
       const actor = await getActor(request);
       if (!actor.canRequest) {
         response.status(403).json({
-          error: "Only the Peace Forum President or System Administrator can submit account requests.",
+          error: "Only authorized Peace Forum leadership can submit account requests.",
         });
         return;
       }
@@ -208,7 +207,6 @@ export function createAccountRequestRouter(
           getRequestId(request),
           getActorId(request),
           actor.canApprove,
-          actor.approverScope,
         ),
       });
     }),

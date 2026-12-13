@@ -111,6 +111,14 @@ before(async () => {
     password: "Temp1234",
   });
   preExistingActiveUserId = existing.id;
+  universityPresidentId = (
+    await createFixtureUser({
+      fullName: "University President",
+      username: "universitypresident",
+      password: "Temp1234",
+      roleName: "University President",
+    })
+  ).id;
 
   const listening = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => listening.once("listening", resolve));
@@ -310,16 +318,16 @@ test("createPendingProvisioning and provisionLeadershipAccount create PENDING_AU
   );
 });
 
-test("only active President's Office Chairman can approve pending provisioning via approveProvisioning", async () => {
+test("only active University President can approve pending provisioning via approveProvisioning", async () => {
   const req = await prisma.userAccountRequest.findFirstOrThrow({
     where: { username: "pfpresident" },
     select: { id: true, approvedUserId: true },
   });
 
-  // Chairman approves in separate serializable transaction.
+  // University President approves in separate serializable transaction.
   const approved = await approveProvisioning(
     req.id,
-    chairmanId,
+    universityPresidentId,
     "Verified Peace Forum President appointment.",
   );
   assert.equal(approved.status, "APPROVED");
@@ -358,7 +366,7 @@ test("only active President's Office Chairman can approve pending provisioning v
   assert.equal(approvedAudit.newStatus, "APPROVED");
   assert.equal(approvedAudit.accountPreviousStatus, "PENDING_AUTHORIZATION");
   assert.equal(approvedAudit.accountNewStatus, "ACTIVE");
-  assert.equal(approvedAudit.approver, chairmanId);
+  assert.equal(approvedAudit.approver, universityPresidentId);
   assert.equal(approvedAudit.creator, adminId);
   assert.equal(approvedAudit.requester, adminId);
   assert.ok(approvedAudit.timestamp);
@@ -397,25 +405,6 @@ test("the System Administrator edits all five official position titles without d
 });
 
 test("VP provisioning does NOT assign position or emit POSITION_ASSIGNED until University President approves", async () => {
-  // Provision and approve University President first (Chairman approves University President).
-  const upRoleId = await roleIdByName("University President");
-  const upReq = await createPendingProvisioning(adminId, {
-    fullName: "University President",
-    username: "upresident",
-    email: "upresident@test.local",
-    phoneNumber: null,
-    password: "Temp1234",
-    roleId: upRoleId,
-    campusId: null,
-    positionId: null,
-  });
-  const approvedUp = await approveProvisioning(
-    upReq.requestId,
-    chairmanId,
-    "University President approved.",
-  );
-  universityPresidentId = approvedUp.approvedUser!.id;
-
   const positions = await listPositions();
   const vpRoleId = await roleIdByName("University Vice President");
   const createdRequests: Array<{ requestId: string; userId: string; positionId: string }> = [];
@@ -451,12 +440,6 @@ test("VP provisioning does NOT assign position or emit POSITION_ASSIGNED until U
   assert.equal(
     await prisma.auditLog.count({ where: { action: "POSITION_ASSIGNED" } }),
     0,
-  );
-
-  // Chairman cannot bypass University President approval for UVP requests.
-  await assert.rejects(
-    () => approveProvisioning(createdRequests[0].requestId, chairmanId, "Chairman cannot approve UVP"),
-    (error: unknown) => error instanceof ProvisioningError && error.status === 403,
   );
 
   for (const item of createdRequests) {
@@ -573,9 +556,9 @@ test("competing pending VP requests roll back atomically on conflict without par
       mustChangePassword: true,
     },
   );
-  await approveProvisioning(secOne.id, chairmanId, "Approve first Secretary.");
+  await approveProvisioning(secOne.id, universityPresidentId, "Approve first Secretary.");
   await assert.rejects(
-    () => approveProvisioning(secTwo.id, chairmanId, "Duplicate Secretary conflict."),
+    () => approveProvisioning(secTwo.id, universityPresidentId, "Duplicate Secretary conflict."),
     (error: unknown) => error instanceof ProvisioningError && error.status === 409,
   );
   const secTwoUser = await prisma.user.findUniqueOrThrow({
@@ -589,7 +572,6 @@ test("competing pending VP requests roll back atomically on conflict without par
 test("reject and return/resubmit flows work end-to-end including positionId updates and notifications", async () => {
   const positions = await listPositions();
   const staffRoleId = await roleIdByName("President's Office Staff");
-
   // Reject flow: creates PENDING_AUTHORIZATION -> REJECTED with no role/campus/VP.
   const toReject = await createPendingProvisioning(adminId, {
     fullName: "Rejected Staff",
@@ -603,14 +585,14 @@ test("reject and return/resubmit flows work end-to-end including positionId upda
   });
   await assert.rejects(
     () =>
-      decideRequest(toReject.requestId, chairmanId, true, {
+      decideRequest(toReject.requestId, universityPresidentId, true, {
         decision: "REJECTED",
         reason: "   ",
       }),
     (error: unknown) => error instanceof AccountRequestRepositoryError && error.status === 400,
   );
 
-  const rejected = await decideRequest(toReject.requestId, chairmanId, true, {
+  const rejected = await decideRequest(toReject.requestId, universityPresidentId, true, {
     decision: "REJECTED",
     reason: "Position not budgeted.",
   });
@@ -626,7 +608,9 @@ test("reject and return/resubmit flows work end-to-end including positionId upda
 
   // Return + correct + resubmit flow (with positionId update!).
   const vpRoleId = await roleIdByName("University Vice President");
-  // Free position[2] and position[4] to test switching positionId on correction.
+  // Free position[2] so we can switch from position[2] -> position[3] or vice versa;
+  // currently positions[0], [1], [2], [4] are assigned and [3] is assigned to vp.first.
+  // Let's free position[2] and position[4] to test switching positionId on correction!
   await prisma.universityVicePresidentPosition.update({
     where: { id: positions[2].id },
     data: { assignedUserId: null },
@@ -677,7 +661,6 @@ test("reject and return/resubmit flows work end-to-end including positionId upda
   );
 
   // Valid correction + resubmission updates positionId and notifies University President + requester.
-  const pfPresidentId = await userIdByUsername("pfpresident");
   const resubmitted = await resubmitAccountRequest(
     toReturn.requestId,
     adminId,
@@ -699,7 +682,8 @@ test("reject and return/resubmit flows work end-to-end including positionId upda
   assert.equal(resubmitted.fullName, "Returned VP Corrected");
   assert.equal(resubmitted.positionId, positions[4].id);
 
-  // Notifications: University President + requester (adminId) notified on UVP resubmission; PF President NOT notified.
+  // Notifications: University President + requester (adminId) notified on resubmission; PF President NOT notified as authorizer.
+  const pfPresidentId = await userIdByUsername("pfpresident");
   const resubmitNotifs = await prisma.notification.findMany({
     where: {
       title: { in: ["Updated account request awaiting approval", "Account request resubmitted"] },
@@ -710,7 +694,7 @@ test("reject and return/resubmit flows work end-to-end including positionId upda
   assert.ok(resubmitNotifs.some((n) => n.recipientId === adminId));
   assert.ok(!resubmitNotifs.some((n) => n.recipientId === pfPresidentId));
 
-  // Approve resubmitted UVP request -> assigns corrected position[4].
+  // Approve resubmitted request -> assigns corrected position[4]!
   const approvedAfterResubmit = await approveProvisioning(
     toReturn.requestId,
     universityPresidentId,
@@ -751,6 +735,7 @@ test("creator policy strictly enforces role-target matrix in backend and API and
   const pfPresidentId = await userIdByUsername("pfpresident");
   const pfPresidentRoleId = await roleIdByName("Peace Forum President");
   const pfVpRoleId = await roleIdByName("Peace Forum Vice President");
+  const secretaryRoleId = await roleIdByName("Secretary");
   const repRoleId = await roleIdByName("President's Representative");
   const staffRoleId = await roleIdByName("President's Office Staff");
   const womenRoleId = await roleIdByName("Women Affairs");
@@ -864,34 +849,45 @@ test("creator policy strictly enforces role-target matrix in backend and API and
     (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
   );
 
-  // 3. Secretary, PO Staff, PF Vice President, and PO Chairman cannot create account requests.
-  for (const [deniedActorId, deniedRoleLabel, deniedTargetRoleId] of [
-    [secActor.id, "Secretary", pfVpRoleId],
-    [secActor.id, "Secretary", repRoleId],
-    [secActor.id, "Secretary", womenRoleId],
-    [poStaffActor.id, "President's Office Staff", pfVpRoleId],
-    [poStaffActor.id, "President's Office Staff", repRoleId],
-    [pfVpActor.id, "Peace Forum Vice President", pfVpRoleId],
-    [chairmanId, "President's Office Chairman", repRoleId],
-  ] as const) {
+  // 3. Secretary no longer has account-request creation permission.
+  for (const deniedRoleId of [pfVpRoleId, repRoleId, secretaryRoleId, womenRoleId, staffRoleId]) {
     await assert.rejects(
       () =>
-        submitAccountRequest(deniedActorId, deniedRoleLabel as never, {
-          fullName: "Denied Requestor",
-          username: `denied.${deniedTargetRoleId}`,
-          email: "denied.requestor@test.local",
+        submitAccountRequest(secActor.id, "Secretary" as never, {
+          fullName: "Secretary Denied",
+          username: "sec.denied",
+          email: "sec.denied@test.local",
           phoneNumber: null,
           password: "Temp1234",
-          roleId: deniedTargetRoleId,
-          campusId: deniedTargetRoleId === womenRoleId ? testCampusId : null,
-          organizationalUnitId: deniedTargetRoleId === womenRoleId ? womenUnit.id : null,
+          roleId: deniedRoleId,
+          campusId: deniedRoleId === womenRoleId ? testCampusId : null,
+          organizationalUnitId: deniedRoleId === womenRoleId ? womenUnit.id : null,
           mustChangePassword: true,
         }),
       (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
     );
   }
 
-  // 4. Forged role labels are rejected against database role permissions.
+  // 4. President's Office Staff no longer has account-request creation permission.
+  for (const deniedRoleId of [pfVpRoleId, repRoleId]) {
+    await assert.rejects(
+      () =>
+        submitAccountRequest(poStaffActor.id, "President's Office Staff" as never, {
+          fullName: "PO Staff Denied",
+          username: "postaff.denied",
+          email: "postaff.denied@test.local",
+          phoneNumber: null,
+          password: "Temp1234",
+          roleId: deniedRoleId,
+          campusId: null,
+          organizationalUnitId: null,
+          mustChangePassword: true,
+        }),
+      (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+    );
+  }
+
+  // 5. Peace Forum Vice President + forged roles are rejected everywhere.
   await assert.rejects(
     () =>
       submitAccountRequest(pfVpActor.id, "Peace Forum President", {
@@ -908,7 +904,25 @@ test("creator policy strictly enforces role-target matrix in backend and API and
     (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
   );
 
-  // 5. HTTP API check: PF President cannot approve via POST /api/account-requests/:id/decision.
+  // 6. President's Office Chairman can submit pending accounts but cannot authorize other requests.
+  const chairmanCreated = await submitAccountRequest(
+    chairmanId,
+    "President's Office Chairman",
+    {
+      fullName: "Chairman Requested Rep",
+      username: "chairman.rep",
+      email: "chairman.rep@test.local",
+      phoneNumber: null,
+      password: "Temp1234",
+      roleId: repRoleId,
+      campusId: null,
+      organizationalUnitId: null,
+      mustChangePassword: true,
+    },
+  );
+  assert.equal(chairmanCreated.status, "PENDING_APPROVAL");
+
+  // 7. HTTP API check: PF President cannot approve via POST /api/account-requests/:id/decision.
   await prisma.user.update({
     where: { id: pfPresidentId },
     data: { mustChangePassword: false },
@@ -917,7 +931,7 @@ test("creator policy strictly enforces role-target matrix in backend and API and
   assert.equal(pfLogin.status, 200);
   const pfCookie = sessionCookieFrom(pfLogin)!;
   const apiDenied = await request(
-    `/api/account-requests/${pfCreated.id}/decision`,
+    `/api/account-requests/${chairmanCreated.id}/decision`,
     {
       method: "POST",
       cookie: pfCookie,

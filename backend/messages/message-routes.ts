@@ -224,17 +224,6 @@ export function createMessageRouter(middleware: MessageMiddleware) {
           title: "New message",
           message: `${sender.fullName}: ${input.subject}`,
         });
-        const senderIsPresident = request.authenticatedUser!.roles.some(
-          ({ name }) => name === "University President",
-        );
-        if (!senderIsPresident) {
-          await enqueueNotification(tx, {
-            dedupeKey: `message:${message.id}:sent`,
-            recipientId: me,
-            title: "Message sent",
-            message: `Your message "${input.subject}" was sent.`,
-          });
-        }
         return message;
       });
       await processNotificationOutbox();

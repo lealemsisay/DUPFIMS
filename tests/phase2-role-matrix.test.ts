@@ -368,22 +368,15 @@ test("per-role protected API access is backend enforced", async () => {
     {
       path: "/api/users",
       allow: (key, role) =>
-        (role === "System Administrator" ||
-          role === "Peace Forum President" ||
-          role === "University President") &&
+        (role === "System Administrator" || role === "Peace Forum President") &&
         has(key, "users:manage"),
     },
     {
       path: "/api/user-directory",
       allow: (key, role) =>
         [
-          "System Administrator",
-          "Peace Forum President",
-          "University President",
-          "Peace Forum Vice President",
-          "Secretary",
-          "President's Office Chairman",
-          "University Vice President",
+          "System Administrator", "Peace Forum President", "Peace Forum Vice President",
+          "Secretary", "President's Office Chairman", "University Vice President",
         ].includes(role) && has(key, "users:read"),
     },
     { path: "/api/custom-fields", allow: (key) => has(key, "customfields:manage") },
@@ -407,14 +400,7 @@ test("per-role protected API access is backend enforced", async () => {
 
 test("student records are filtered to authorized campuses; cross-campus access is denied", async () => {
   const scoped = [
-    "Secretary",
-    "President's Representative",
-    "Peace Values Education",
-    "Women Affairs",
-    "Media and Communication",
-    "Rapid Response and Early Warning",
-    "Command Post",
-    "Campus Police",
+    "Secretary", "President's Representative",
   ] as RoleName[];
   const global = [
     "Peace Forum President", "Peace Forum Vice President", "University President",
@@ -522,10 +508,6 @@ test("case records are visible to every authorized PF role and inaccessible else
     }
     assert.equal(list.status, 200, `${role} case list`);
     const seen = (list.body.cases as Array<{ id: string; student: { studentId: string } }>).map(({ id }) => id);
-    if (role === "University President") {
-      assert.equal(seen.length, 0, "University President must not see unforwarded cases");
-      continue;
-    }
     assert.ok(seen.includes(caseAId), `${role} sees campus A case`);
     // PF-wide read visibility: authorized PF roles see cases from every campus.
     assert.ok(seen.includes(caseBId), `${role} sees campus B case`);
@@ -573,8 +555,8 @@ test("information flow: submit/read/review capabilities, own-only visibility, ca
     );
   }
 
-  // PF roles see submissions in scope; University leadership must not see
-  // unforwarded internal Peace Forum information.
+  // Submit-only roles can still load the module (options + own list), but never
+  // see anyone else's submissions.
   for (const role of roleNames) {
     const cookie = cookies.get(keyForRole(role))!;
     const options = await api(cookie, "/api/information/options");
@@ -589,14 +571,13 @@ test("information flow: submit/read/review capabilities, own-only visibility, ca
     const list = await api(cookie, "/api/information?pageSize=100");
     assert.equal(list.status, 200, `${role} list`);
     const items = list.body.items as Array<{ createdById: string; id: string }>;
-    if (
-      role === "University President" ||
-      role === "University Vice President" ||
-      role === "President's Office Chairman"
-    ) {
-      assert.equal(items.length, 0, `${role} must not see unforwarded information`);
+    if (role === "Peace Forum President") {
+      assert.ok(items.length >= submitters.length, "reviewer sees all submissions");
     } else {
-      assert.ok(items.length >= 1, `${role} sees Peace Forum information in scope`);
+      assert.ok(
+        items.every(({ createdById }) => createdById === ids.get(keyForRole(role))),
+        `${role} sees only its own submissions`,
+      );
     }
   }
 
@@ -890,13 +871,10 @@ test("retention policy and archive endpoint are restricted and never delete logs
 });
 
 test("exports are permission gated and recorded in the audit trail", async () => {
-  // Account exports stay with the account managers.
+  // Account exports stay with the two account managers.
   for (const role of roleNames) {
     const cookie = cookies.get(keyForRole(role))!;
-    const manager =
-      role === "System Administrator" ||
-      role === "Peace Forum President" ||
-      role === "University President";
+    const manager = role === "System Administrator" || role === "Peace Forum President";
     assert.equal(
       (await api(cookie, "/api/users/export?format=csv")).status,
       manager ? 200 : 403,

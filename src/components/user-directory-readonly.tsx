@@ -1,23 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
 import type { FormEvent } from "react";
+import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
+import { ProfilePhotoImage } from "./profile-photo-image";
 
 type DirectoryUser = {
   id: string;
   username: string;
   fullName: string;
   status: string;
+  hasPhoto?: boolean;
   roles: Array<{ role: { name: string } }>;
   campuses: Array<{ campus: { name: string } }>;
-  hasPhoto?: boolean;
   organizationalUnits: Array<{ organizationalUnit: { name: string } }>;
 };
 
 type DirectoryResponse = {
   users: DirectoryUser[];
-  pagination: { page: number; pageSize: number; total: number; pageCount: number };
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
 };
 
 const statusLabels: Record<string, string> = {
@@ -35,7 +36,7 @@ const statusLabels: Record<string, string> = {
  */
 export function UserDirectoryReadonly() {
   const [users, setUsers] = useState<DirectoryUser[]>([]);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(1); // last loaded chunk
   const [hasMore, setHasMore] = useState(true);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
@@ -47,12 +48,8 @@ export function UserDirectoryReadonly() {
 
   const load = useCallback(async (pageNum = 1, reset = true) => {
     const seq = ++requestSeq.current;
-    if (reset) {
-      setLoading(true);
-      setLoadingMore(false);
-    } else {
-      setLoadingMore(true);
-    }
+    if (reset) { setLoading(true); setLoadingMore(false); }
+    else { setLoadingMore(true); }
     setError("");
     try {
       const params = new URLSearchParams({ page: String(pageNum), pageSize: "20" });
@@ -70,8 +67,8 @@ export function UserDirectoryReadonly() {
             : `Request failed (${response.status}).`,
         );
       }
-      if (seq !== requestSeq.current) return;
       const data = body as DirectoryResponse;
+      if (seq !== requestSeq.current) return;
       const incoming = data.users ?? [];
       setUsers((current) => {
         if (reset) return incoming;
@@ -80,7 +77,7 @@ export function UserDirectoryReadonly() {
       });
       setTotal(data.pagination?.total ?? incoming.length ?? 0);
       const currentPageNum = data.pagination?.page ?? pageNum;
-      const totalPages = Math.max(1, data.pagination?.pageCount ?? 1);
+      const totalPages = data.pagination?.totalPages ?? 1;
       setPage(currentPageNum);
       setHasMore(currentPageNum < totalPages);
     } catch (cause) {
@@ -88,17 +85,9 @@ export function UserDirectoryReadonly() {
         setError(cause instanceof Error ? cause.message : "Unable to load accounts.");
       }
     } finally {
-      if (seq === requestSeq.current) {
-        if (reset) setLoading(false);
-        else setLoadingMore(false);
-      }
+      if (seq === requestSeq.current) { if (reset) setLoading(false); else setLoadingMore(false); }
     }
   }, [query]);
-
-  const loadMore = useCallback(() => {
-    if (loading || loadingMore || !hasMore) return;
-    void load(page + 1, false);
-  }, [hasMore, load, loading, loadingMore, page]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -107,9 +96,13 @@ export function UserDirectoryReadonly() {
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setPage(1);
     setQuery(search);
   }
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    void load(page + 1, false);
+  }, [hasMore, load, loading, loadingMore, page]);
 
   return (
     <section className="user-management" aria-labelledby="user-directory-title">
@@ -123,87 +116,85 @@ export function UserDirectoryReadonly() {
         </div>
       </div>
 
+      <form className="user-filters" onSubmit={submitSearch} role="search">
+        <label className="user-search">
+          <span>Search</span>
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search by name, username, or email"
+            aria-label="Search approved accounts"
+          />
+        </label>
+        <button className="user-primary-button" type="submit">
+          Search
+        </button>
+      </form>
+
       {error ? (
         <p className="user-alert is-error" role="alert">
           {error}
         </p>
       ) : null}
 
-      <div className="user-list-card">
-        <header className="user-section-header">
-          <h2>Approved Accounts</h2>
-          <span>
-            {loading ? "Loading accounts…" : `${total} approved account${total === 1 ? "" : "s"}`}
-          </span>
-        </header>
+      <p className="user-table-secondary">
+        {loading ? "Loading accounts…" : `${total} approved account${total === 1 ? "" : "s"}`}
+      </p>
 
-        <form className="user-filters" onSubmit={submitSearch} role="search">
-          <label className="user-search">
-            <span>Search</span>
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by name, username, or email"
-              aria-label="Search approved accounts"
-            />
-          </label>
-          <button className="user-primary-button" type="submit">
-            Search
-          </button>
-        </form>
-
-        <div className="user-table-wrap">
-          <table className="user-table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Username</th>
-                <th scope="col">Roles</th>
-                <th scope="col">Campuses / units</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((user) => (
-                <tr key={user.id}>
-                  <td><strong>{user.fullName}</strong></td>
-                  <td>@{user.username}</td>
-                  <td>{user.roles.map(({ role }) => role.name).join(", ") || "—"}</td>
-                  <td>
-                    {[
-                      ...user.campuses.map(({ campus }) => campus.name),
-                      ...user.organizationalUnits.map(
-                        ({ organizationalUnit }) => organizationalUnit.name,
-                      ),
-                    ].join(", ") || "—"}
-                  </td>
-                  <td>
-                    <span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>
-                      {statusLabels[user.status] ?? user.status}
+      <div className="user-table-wrap">
+        <table className="user-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Username</th>
+              <th scope="col">Roles</th>
+              <th scope="col">Campuses / units</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((user) => (
+              <tr key={user.id}>
+                <td>
+                  <span className="user-name-cell">
+                    <span className="messaging-avatar" aria-hidden="true">
+                      <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
                     </span>
-                  </td>
-                </tr>
-              ))}
-              {!loading && users.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="user-table-message">
-                    No approved accounts match this search.
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-
-        <InfiniteScrollSentinel
-          hasMore={hasMore}
-          loading={loadingMore}
-          onLoadMore={loadMore}
-          loadedCount={users.length}
-          totalCount={total}
-        />
+                    <span>{user.fullName}</span>
+                  </span>
+                </td>
+                <td>@{user.username}</td>
+                <td>{user.roles.map(({ role }) => role.name).join(", ") || "—"}</td>
+                <td>
+                  {[
+                    ...user.campuses.map(({ campus }) => campus.name),
+                    ...user.organizationalUnits.map(
+                      ({ organizationalUnit }) => organizationalUnit.name,
+                    ),
+                  ].join(", ") || "—"}
+                </td>
+                <td>{statusLabels[user.status] ?? user.status}</td>
+              </tr>
+            ))}
+            {!loading && users.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="user-table-message">
+                  No approved accounts match this search.
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
       </div>
+
+      <InfiniteScrollSentinel
+        hasMore={hasMore}
+        loading={loadingMore}
+        onLoadMore={loadMore}
+        loadedCount={users.length}
+        totalCount={total}
+      />
     </section>
   );
 }

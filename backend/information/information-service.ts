@@ -4,11 +4,14 @@ import {
   enqueueNotification,
   processNotificationOutbox,
 } from "../notifications/notification-repository";
-import { pfExecutiveRoleNames } from "../messaging/messaging-service";
 import {
+  PEACE_FORUM_INFORMATION_ROLES,
+  canForwardInformation,
   canSubmitToCampus,
+  canUniversityApproveInformation,
   getInformationActor,
   isPeaceForumMember,
+  isUniversityLeadership,
   requireInformationAccess,
   requireInformationPermission,
   visibilityFilter,
@@ -19,18 +22,21 @@ import {
   informationCategories,
   informationPriorities,
   type CreateInformationInput,
-  type DistributeInformationInput,
   type ForwardInformationInput,
   type InformationQuery,
   type ReviewInformationInput,
+  type UniversityApproveInformationInput,
   type UpdateInformationInput,
 } from "./information-validation";
 
+const personSelect = { id: true, fullName: true, username: true } as const;
+
 const submissionInclude = {
   campus: { select: { id: true, name: true, code: true } },
-  createdBy: { select: { id: true, fullName: true, username: true } },
-  forwardedBy: { select: { id: true, fullName: true, username: true } },
-  presidentApprovedBy: { select: { id: true, fullName: true, username: true } },
+  createdBy: { select: personSelect },
+  approvedBy: { select: personSelect },
+  forwardedBy: { select: personSelect },
+  presidentApprovedBy: { select: personSelect },
 } satisfies Prisma.InformationSubmissionInclude;
 
 const decisionTitles = {
@@ -40,109 +46,103 @@ const decisionTitles = {
   DETAILS_REQUESTED: "More details were requested on your information",
 } as const;
 
-const distributionEligibleRoles = [
-  "University President",
-  "University Vice President",
-  "President's Office Chairman",
-  "Peace Forum President",
-] as const;
-
 async function findVisible(actor: InformationActor, id: string) {
   const submission = await prisma.informationSubmission.findFirst({
     where: { id, ...visibilityFilter(actor) },
     include: submissionInclude,
   });
   if (!submission) {
-    throw new InformationModuleError("Information submission not found.", 404, "INFORMATION_NOT_FOUND");
+    throw new InformationModuleError(
+      "Information submission not found.",
+      404,
+      "INFORMATION_NOT_FOUND",
+    );
   }
   return submission;
 }
 
-async function peaceForumNotificationRecipientIds(tx: Prisma.TransactionClient, excludeUserId: string) {
+// When new information is submitted/resubmitted, notify Peace Forum President,
+// all Peace Forum Vice Presidents, Secretary, approved Peace Forum executive
+// members, and President's Representatives — strictly excluding System
+// Administrator and unrelated university leadership.
+async function peaceForumNotificationRecipientIds(
+  tx: Prisma.TransactionClient,
+  excludeUserId: string,
+) {
   const recipients = await tx.user.findMany({
     where: {
       status: "ACTIVE",
       id: { not: excludeUserId },
-      roles: {
-        some: { role: { name: { in: [...pfExecutiveRoleNames] } } },
-        none: { role: { name: "System Administrator" } },
-      },
+      AND: [
+        {
+          roles: {
+            some: {
+              role: { name: { in: [...PEACE_FORUM_INFORMATION_ROLES] } },
+            },
+          },
+        },
+        {
+          roles: {
+            none: { role: { name: "System Administrator" } },
+          },
+        },
+      ],
     },
     select: { id: true },
   });
   return recipients.map((recipient) => recipient.id);
 }
 
-async function leadershipForwardNotificationIds(tx: Prisma.TransactionClient, excludeUserId: string) {
-  const leaders = await tx.user.findMany({
+async function activeRoleUserIds(
+  tx: Prisma.TransactionClient,
+  roleNames: string[],
+  excludeUserId?: string,
+) {
+  const users = await tx.user.findMany({
     where: {
       status: "ACTIVE",
-      id: { not: excludeUserId },
-      roles: {
-        some: {
-          role: {
-            name: { in: ["University President", "President's Office Chairman"] },
+      ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+      AND: [
+        {
+          roles: {
+            some: { role: { name: { in: roleNames } } },
           },
         },
-        none: { role: { name: "System Administrator" } },
-      },
+        {
+          roles: {
+            none: { role: { name: "System Administrator" } },
+          },
+        },
+      ],
     },
     select: { id: true },
   });
-  return leaders.map((leader) => leader.id);
+  return users.map((user) => user.id);
 }
 
 export async function getOptions(actorId: string) {
   const actor = await getInformationActor(actorId);
   requireInformationAccess(actor);
-  const allCampuses = actor.campusIds === null || actor.permissions.has("information:review");
-  const canForward =
-    actor.roles.has("Peace Forum President") && actor.permissions.has("information:forward");
-  const canDistribute = actor.roles.has("University President");
-
-  const [campuses, distributionRecipients] = await Promise.all([
-    prisma.campus.findMany({
-      where: allCampuses
-        ? { isActive: true }
-        : { id: { in: actor.campusIds ?? [] }, isActive: true },
-      select: { id: true, name: true, code: true },
-      orderBy: { name: "asc" },
-    }),
-    canDistribute
-      ? prisma.user.findMany({
-          where: {
-            status: "ACTIVE",
-            roles: {
-              some: { role: { name: { in: [...distributionEligibleRoles] } } },
-              none: { role: { name: "System Administrator" } },
-            },
-          },
-          select: {
-            id: true,
-            fullName: true,
-            username: true,
-            roles: { select: { role: { select: { name: true } } } },
-          },
-          orderBy: { fullName: "asc" },
-        })
-      : Promise.resolve([]),
-  ]);
-
+  const allCampuses =
+    actor.campusIds === null ||
+    actor.permissions.has("information:review") ||
+    isUniversityLeadership(actor);
+  const campuses = await prisma.campus.findMany({
+    where: allCampuses
+      ? { isActive: true }
+      : { id: { in: actor.campusIds ?? [] }, isActive: true },
+    select: { id: true, name: true, code: true },
+    orderBy: { name: "asc" },
+  });
   return {
     categories: [...informationCategories],
     priorities: [...informationPriorities],
     campuses,
-    canReview: actor.permissions.has("information:review") && isPeaceForumMember(actor),
-    canSubmit: actor.permissions.has("information:submit") && isPeaceForumMember(actor),
-    canForward,
-    canDistribute,
-    isLeadershipViewer: !isPeaceForumMember(actor),
-    distributionRecipients: distributionRecipients.map((recipient) => ({
-      id: recipient.id,
-      fullName: recipient.fullName,
-      username: recipient.username,
-      roleName: recipient.roles.map(({ role }) => role.name).join(", "),
-    })),
+    canReview: isPeaceForumMember(actor) && actor.permissions.has("information:review"),
+    canSubmit: isPeaceForumMember(actor) && actor.permissions.has("information:submit"),
+    canForward: canForwardInformation(actor),
+    canUniversityApprove: canUniversityApproveInformation(actor),
+    isLeadershipView: isUniversityLeadership(actor),
   };
 }
 
@@ -154,6 +154,7 @@ export async function listSubmissions(actorId: string, query: InformationQuery) 
   const where: Prisma.InformationSubmissionWhereInput = {
     ...base,
     ...(query.scope === "mine" ? { createdById: actor.id } : {}),
+    ...(query.scope === "forwarded" ? { forwardedToLeadership: true } : {}),
     ...(query.status ? { status: query.status } : {}),
     ...(query.category ? { category: query.category } : {}),
     ...(query.priority ? { priority: query.priority } : {}),
@@ -200,41 +201,23 @@ export async function getSubmission(actorId: string, id: string) {
   const actor = await getInformationActor(actorId);
   requireInformationAccess(actor);
   const submission = await findVisible(actor, id);
-  const [history, distributedRecipients] = await Promise.all([
-    prisma.informationHistory.findMany({
-      where: { submissionId: id },
-      include: { actor: { select: { id: true, fullName: true, username: true } } },
-      orderBy: { createdAt: "asc" },
-    }),
-    submission.distributedToUserIds.length > 0
-      ? prisma.user.findMany({
-          where: {
-            id: { in: submission.distributedToUserIds },
-            roles: { none: { role: { name: "System Administrator" } } },
-          },
-          select: {
-            id: true,
-            fullName: true,
-            username: true,
-            roles: { select: { role: { select: { name: true } } } },
-          },
-        })
-      : Promise.resolve([]),
-  ]);
-  return {
-    ...submission,
-    history,
-    distributedRecipients: distributedRecipients.map((recipient) => ({
-      id: recipient.id,
-      fullName: recipient.fullName,
-      username: recipient.username,
-      roleName: recipient.roles.map(({ role }) => role.name).join(", "),
-    })),
-  };
+  const history = await prisma.informationHistory.findMany({
+    where: { submissionId: id },
+    include: { actor: { select: personSelect } },
+    orderBy: { createdAt: "asc" },
+  });
+  return { ...submission, history };
 }
 
 export async function createSubmission(actorId: string, input: CreateInformationInput) {
   const actor = await getInformationActor(actorId);
+  if (!isPeaceForumMember(actor)) {
+    throw new InformationModuleError(
+      "Only Peace Forum members may submit information.",
+      403,
+      "INFORMATION_PERMISSION_DENIED",
+    );
+  }
   requireInformationPermission(actor, "information:submit");
 
   const campus = await prisma.campus.findFirst({
@@ -249,17 +232,21 @@ export async function createSubmission(actorId: string, input: CreateInformation
     );
   }
 
-  const submission = await prisma.$transaction(async (tx) => {
-    const created = await tx.informationSubmission.create({
+  const created = await prisma.$transaction(async (tx) => {
+    const submission = await tx.informationSubmission.create({
       data: { ...input, createdById: actorId },
       include: submissionInclude,
     });
     await tx.informationHistory.create({
       data: {
-        submissionId: created.id,
+        submissionId: submission.id,
         actorId,
         action: "SUBMITTED",
-        detail: { category: input.category, priority: input.priority, campusId: input.campusId },
+        detail: {
+          category: input.category,
+          priority: input.priority,
+          campusId: input.campusId,
+        },
       },
     });
     await tx.auditLog.create({
@@ -268,22 +255,27 @@ export async function createSubmission(actorId: string, input: CreateInformation
         campusId: input.campusId,
         action: "INFORMATION_SUBMITTED",
         entityType: "InformationSubmission",
-        entityId: created.id,
+        entityId: submission.id,
+        detail: {
+          title: submission.title,
+          category: input.category,
+          priority: input.priority,
+        },
       },
     });
-    for (const recipientId of await peaceForumNotificationRecipientIds(tx, actorId)) {
+    const recipientIds = await peaceForumNotificationRecipientIds(tx, actorId);
+    for (const recipientId of recipientIds) {
       await enqueueNotification(tx, {
-        dedupeKey: `information:${created.id}:submitted:${recipientId}`,
+        dedupeKey: `information:${submission.id}:submitted:${recipientId}`,
         recipientId,
-        title: "New Peace Forum information",
-        message: created.title,
+        title: "New Peace Forum information submitted",
+        message: `${submission.createdBy.fullName} submitted "${submission.title}" (${submission.campus.name}).`,
       });
     }
-    return created;
+    return submission;
   });
-
   await processNotificationOutbox();
-  return submission;
+  return created;
 }
 
 export async function updateSubmission(
@@ -292,15 +284,30 @@ export async function updateSubmission(
   input: UpdateInformationInput,
 ) {
   const actor = await getInformationActor(actorId);
+  if (!isPeaceForumMember(actor)) {
+    throw new InformationModuleError(
+      "Only Peace Forum members may edit information submissions.",
+      403,
+      "INFORMATION_PERMISSION_DENIED",
+    );
+  }
   requireInformationPermission(actor, "information:submit");
   const existing = await findVisible(actor, id);
   if (existing.createdById !== actorId) {
-    throw new InformationModuleError("Only the submitter can edit this item.", 403, "NOT_SUBMITTER");
+    throw new InformationModuleError(
+      "Only the submitter can edit this item.",
+      403,
+      "NOT_SUBMITTER",
+    );
   }
 
   const updated = await prisma.$transaction(async (tx) => {
     const result = await tx.informationSubmission.updateMany({
-      where: { id, createdById: actorId, status: { in: ["RETURNED", "DETAILS_REQUESTED"] } },
+      where: {
+        id,
+        createdById: actorId,
+        status: { in: ["RETURNED", "DETAILS_REQUESTED"] },
+      },
       data: { ...input, status: "PENDING" },
     });
     if (result.count !== 1) {
@@ -320,14 +327,17 @@ export async function updateSubmission(
         action: "INFORMATION_RESUBMITTED",
         entityType: "InformationSubmission",
         entityId: id,
+        detail: { title: input.title },
       },
     });
-    for (const recipientId of await peaceForumNotificationRecipientIds(tx, actorId)) {
+    const recipientIds = await peaceForumNotificationRecipientIds(tx, actorId);
+    const stamp = Date.now();
+    for (const recipientId of recipientIds) {
       await enqueueNotification(tx, {
-        dedupeKey: `information:${id}:resubmitted:${Date.now()}:${recipientId}`,
+        dedupeKey: `information:${id}:resubmitted:${stamp}:${recipientId}`,
         recipientId,
         title: "Peace Forum information resubmitted",
-        message: existing.title,
+        message: `${existing.createdBy.fullName} resubmitted "${input.title}".`,
       });
     }
     return tx.informationSubmission.findUniqueOrThrow({
@@ -335,7 +345,6 @@ export async function updateSubmission(
       include: submissionInclude,
     });
   });
-
   await processNotificationOutbox();
   return updated;
 }
@@ -346,20 +355,26 @@ export async function reviewSubmission(
   input: ReviewInformationInput,
 ) {
   const actor = await getInformationActor(actorId);
-  requireInformationPermission(actor, "information:review");
   if (!isPeaceForumMember(actor)) {
     throw new InformationModuleError(
-      "Only authorized Peace Forum reviewers can review submissions.",
+      "Only authorized Peace Forum reviewers can review internal submissions.",
       403,
       "INFORMATION_PERMISSION_DENIED",
     );
   }
+  requireInformationPermission(actor, "information:review");
   const existing = await findVisible(actor, id);
 
   const reviewed = await prisma.$transaction(async (tx) => {
+    const now = new Date();
     const result = await tx.informationSubmission.updateMany({
       where: { id, status: "PENDING" },
-      data: { status: input.decision },
+      data: {
+        status: input.decision,
+        ...(input.decision === "APPROVED"
+          ? { approvedById: actorId, approvedAt: now }
+          : {}),
+      },
     });
     if (result.count !== 1) {
       throw new InformationModuleError(
@@ -383,7 +398,11 @@ export async function reviewSubmission(
         action: `INFORMATION_${input.decision}`,
         entityType: "InformationSubmission",
         entityId: id,
-        detail: { note: input.note ?? null },
+        detail: {
+          title: existing.title,
+          decision: input.decision,
+          note: input.note ?? null,
+        },
       },
     });
     if (existing.createdById !== actorId) {
@@ -399,7 +418,6 @@ export async function reviewSubmission(
       include: submissionInclude,
     });
   });
-
   await processNotificationOutbox();
   return reviewed;
 }
@@ -410,37 +428,38 @@ export async function forwardSubmission(
   input: ForwardInformationInput,
 ) {
   const actor = await getInformationActor(actorId);
-  requireInformationPermission(actor, "information:forward");
-  if (!actor.roles.has("Peace Forum President")) {
+  if (!canForwardInformation(actor)) {
     throw new InformationModuleError(
-      "Only the Peace Forum President may formally forward information to university leadership.",
+      "Only the Peace Forum President may forward approved information to university leadership.",
       403,
-      "FORWARD_FORBIDDEN",
+      "INFORMATION_FORWARD_DENIED",
     );
   }
   const existing = await findVisible(actor, id);
-  if (existing.status !== "APPROVED") {
+  if (existing.forwardedToLeadership) {
     throw new InformationModuleError(
-      "Only approved Peace Forum information can be forwarded to university leadership.",
-      409,
-      "INVALID_STATUS",
-    );
-  }
-  if (existing.forwardedAt) {
-    throw new InformationModuleError(
-      "This information item has already been forwarded to university leadership.",
+      "This information has already been forwarded to university leadership.",
       409,
       "ALREADY_FORWARDED",
     );
   }
+  if (existing.status !== "APPROVED") {
+    throw new InformationModuleError(
+      "Only Peace Forum approved information can be forwarded to university leadership.",
+      409,
+      "INVALID_STATUS",
+    );
+  }
 
   const forwarded = await prisma.$transaction(async (tx) => {
+    const now = new Date();
     const updated = await tx.informationSubmission.update({
       where: { id },
       data: {
-        forwardedAt: new Date(),
+        forwardedToLeadership: true,
+        forwardedAt: now,
         forwardedById: actorId,
-        forwardNote: input.note?.trim() ? input.note.trim() : null,
+        forwardNote: input.note?.trim() || null,
       },
       include: submissionInclude,
     });
@@ -459,44 +478,47 @@ export async function forwardSubmission(
         action: "INFORMATION_FORWARDED",
         entityType: "InformationSubmission",
         entityId: id,
-        detail: { title: existing.title, note: input.note?.trim() || null },
+        detail: {
+          title: existing.title,
+          note: input.note?.trim() || null,
+        },
       },
     });
-    for (const leaderId of await leadershipForwardNotificationIds(tx, actorId)) {
+
+    const presidentIds = await activeRoleUserIds(tx, ["University President"]);
+    for (const presidentId of presidentIds) {
       await enqueueNotification(tx, {
-        dedupeKey: `information:${id}:forwarded:${leaderId}`,
-        recipientId: leaderId,
-        title: "Peace Forum information forwarded to leadership",
+        dedupeKey: `information:${id}:forwarded:${presidentId}`,
+        recipientId: presidentId,
+        title: "Information forwarded by Peace Forum President",
         message: input.note?.trim()
-          ? `${existing.title} — ${input.note.trim()}`
-          : existing.title,
+          ? `"${existing.title}" was forwarded for university leadership review: ${input.note.trim()}`
+          : `"${existing.title}" was formally forwarded for university leadership review.`,
       });
     }
     return updated;
   });
-
   await processNotificationOutbox();
   return forwarded;
 }
 
-export async function distributeSubmission(
+export async function universityApproveSubmission(
   actorId: string,
   id: string,
-  input: DistributeInformationInput,
+  input: UniversityApproveInformationInput,
 ) {
   const actor = await getInformationActor(actorId);
-  requireInformationAccess(actor);
-  if (!actor.roles.has("University President")) {
+  if (!canUniversityApproveInformation(actor)) {
     throw new InformationModuleError(
       "Only the University President may approve and distribute forwarded information.",
       403,
-      "DISTRIBUTE_FORBIDDEN",
+      "INFORMATION_APPROVE_DENIED",
     );
   }
   const existing = await findVisible(actor, id);
-  if (!existing.forwardedAt) {
+  if (!existing.forwardedToLeadership) {
     throw new InformationModuleError(
-      "Only information formally forwarded by the Peace Forum President can be distributed.",
+      "Only formally forwarded information can be approved by university leadership.",
       409,
       "NOT_FORWARDED",
     );
@@ -505,41 +527,19 @@ export async function distributeSubmission(
     throw new InformationModuleError(
       "This forwarded information has already been approved and distributed.",
       409,
-      "ALREADY_DISTRIBUTED",
+      "ALREADY_APPROVED",
     );
   }
-
-  const uniqueRecipientIds = [...new Set(input.recipientIds)];
-  const recipients = await prisma.user.findMany({
-    where: {
-      id: { in: uniqueRecipientIds },
-      status: "ACTIVE",
-      roles: { none: { role: { name: "System Administrator" } } },
-    },
-    select: {
-      id: true,
-      fullName: true,
-      roles: { select: { role: { select: { name: true } } } },
-    },
-  });
-
-  if (recipients.length !== uniqueRecipientIds.length || recipients.length === 0) {
-    throw new InformationModuleError(
-      "Select valid active recipients (System Administrator accounts cannot receive Information Flow items).",
-      400,
-      "INVALID_RECIPIENTS",
-    );
-  }
-
-  const distributedIds = recipients.map((recipient) => recipient.id);
 
   const approved = await prisma.$transaction(async (tx) => {
+    const now = new Date();
     const updated = await tx.informationSubmission.update({
       where: { id },
       data: {
-        presidentApprovedAt: new Date(),
+        status: "ACTIONED",
+        presidentApprovedAt: now,
         presidentApprovedById: actorId,
-        distributedToUserIds: distributedIds,
+        presidentApprovalNote: input.note?.trim() || null,
       },
       include: submissionInclude,
     });
@@ -547,41 +547,45 @@ export async function distributeSubmission(
       data: {
         submissionId: id,
         actorId,
-        action: "PRESIDENT_APPROVED_DISTRIBUTED",
-        detail: {
-          note: input.note?.trim() || null,
-          recipientNames: recipients.map((recipient) => recipient.fullName),
-        },
+        action: "UNIVERSITY_PRESIDENT_APPROVED",
+        detail: { note: input.note?.trim() || null },
       },
     });
     await tx.auditLog.create({
       data: {
         actorId,
         campusId: existing.campusId,
-        action: "INFORMATION_PRESIDENT_APPROVED",
+        action: "INFORMATION_UNIVERSITY_APPROVED",
         entityType: "InformationSubmission",
         entityId: id,
         detail: {
           title: existing.title,
-          recipientCount: recipients.length,
-          recipients: recipients.map((recipient) => recipient.fullName),
+          note: input.note?.trim() || null,
         },
       },
     });
-    for (const recipient of recipients) {
-      if (recipient.id === actorId) continue;
+
+    // Distribute to intended University President, University Vice Presidents,
+    // President's Office Chairman, and Peace Forum President — strictly
+    // excluding System Administrator.
+    const recipientIds = await activeRoleUserIds(tx, [
+      "University President",
+      "University Vice President",
+      "President's Office Chairman",
+      "Peace Forum President",
+    ]);
+    for (const recipientId of recipientIds) {
       await enqueueNotification(tx, {
-        dedupeKey: `information:${id}:distributed:${recipient.id}`,
-        recipientId: recipient.id,
-        title: "Forwarded Peace Forum information approved for review",
+        dedupeKey: `information:${id}:university-approved:${recipientId}`,
+        recipientId,
+        title: "Forwarded information approved and distributed",
         message: input.note?.trim()
-          ? `${existing.title} — ${input.note.trim()}`
-          : existing.title,
+          ? `"${existing.title}" was approved by the University President: ${input.note.trim()}`
+          : `"${existing.title}" was approved by the University President and distributed to university leadership.`,
       });
     }
     return updated;
   });
-
   await processNotificationOutbox();
   return approved;
 }

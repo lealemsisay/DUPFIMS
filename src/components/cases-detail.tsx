@@ -19,9 +19,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { formatAuditEntry } from "@/lib/audit-formatter";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { formatAuditEvent } from "@/lib/audit-formatter";
 
 // ─────────────────────────── Types ───────────────────────────
 
@@ -88,9 +88,6 @@ type CaseDetail = {
   reopenReason: string | null;
   assignedAt: string | null;
   resolvedAt: string | null;
-  forwardedToPresidentAt?: string | null;
-  forwardedToPresidentBy?: { id: string; fullName: string } | null;
-  forwardReason?: string | null;
   student: CaseStudent;
   campus: { id: string; name: string; code: string } | null;
   createdBy: { id: string; fullName: string } | null;
@@ -412,22 +409,10 @@ export function CasesDetail({
               {caseData.caseNumber}
             </h1>
             <StatusBadge status={caseData.status} />
-            {caseData.forwardedToPresidentAt ? (
-              <span className="cases-status-badge cases-status-referred">
-                Forwarded to University President
-              </span>
-            ) : null}
           </div>
           <p style={{ margin: "6px 0 0", color: "var(--muted)", fontSize: 13 }}>
             {caseData.student.fullName} · {caseData.caseType} · {formatDate(caseData.incidentDate)}
           </p>
-          {caseData.forwardedToPresidentAt ? (
-            <p style={{ margin: "6px 0 0", color: "#15423e", fontSize: 12 }}>
-              Forwarded on {formatDateTime(caseData.forwardedToPresidentAt)}
-              {caseData.forwardedToPresidentBy ? ` by ${caseData.forwardedToPresidentBy.fullName}` : ""}
-              {caseData.forwardReason ? ` — ${caseData.forwardReason}` : ""}
-            </p>
-          ) : null}
         </div>
       </div>
 
@@ -1482,19 +1467,14 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
       </h3>
       {history.map((entry) => {
         const isOpen = expanded.has(entry.id);
-        const formatted = formatAuditEvent({
-          action: entry.action,
-          entityType: "DisciplinaryCase",
-          detail: entry.detail,
-        });
-        const hasDetail = formatted.attributes.length > 0 || formatted.changes.length > 0;
+        const hasDetail = !!entry.detail && Object.keys(entry.detail as object).length > 0;
         return (
           <div key={entry.id} className="case-history-entry">
             <div className="case-history-dot" style={{ marginTop: 3 }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span style={{ fontWeight: 600, fontSize: 13, color: "#263d35", fontFamily: "Arial, Helvetica, sans-serif" }}>
-                  {historyActionLabels[entry.action] ?? formatted.title}
+                  {historyActionLabels[entry.action] ?? entry.action.replaceAll("_", " ")}
                 </span>
                 <span style={{ fontSize: 12, color: "var(--muted)", fontFamily: "Arial, Helvetica, sans-serif" }}>
                   by {entry.actor}
@@ -1503,11 +1483,6 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
                   {formatDateTime(entry.createdAt)}
                 </span>
               </div>
-              {formatted.summary ? (
-                <p style={{ margin: "4px 0 0", fontSize: 12, color: "#52635a" }}>
-                  {formatted.summary}
-                </p>
-              ) : null}
               {hasDetail && (
                 <div style={{ marginTop: 4 }}>
                   <button
@@ -1518,32 +1493,23 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
                     {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     {isOpen ? "Hide details" : "Show details"}
                   </button>
-                  {isOpen && (
-                    <div className="audit-detail-panel" style={{ marginTop: 6 }}>
-                      {formatted.changes.length > 0 ? (
-                        <ul className="audit-change-list">
-                          {formatted.changes.map((change) => (
-                            <li key={change.field}>
-                              <strong>{change.field}:</strong>{" "}
-                              <span className="audit-change-before">{change.from ?? "—"}</span>
-                              {" → "}
-                              <span className="audit-change-after">{change.to ?? "—"}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {formatted.attributes.length > 0 ? (
-                        <dl className="audit-attribute-list">
-                          {formatted.attributes.map((attr) => (
-                            <div key={attr.label}>
-                              <dt>{attr.label}:</dt>
-                              <dd>{attr.value}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      ) : null}
-                    </div>
-                  )}
+                  {isOpen && (() => {
+                    const formatted = formatAuditEntry(entry.action, entry.detail, "DisciplinaryCase");
+                    return (
+                      <div className="audit-case-detail-box">
+                        <p className="audit-readable-description">{formatted.summary}</p>
+                        {formatted.changes.length > 0 ? (
+                          <ul className="audit-detail-list">
+                            {formatted.changes.map((item, idx) => (
+                              <li key={`${entry.id}-d-${idx}`}>
+                                <span className="audit-detail-key">{item.label}:</span> {item.value}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

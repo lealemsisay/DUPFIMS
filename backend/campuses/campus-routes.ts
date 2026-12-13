@@ -70,6 +70,18 @@ export function createCampusRouter(middleware: CampusRouteMiddleware) {
     next();
   });
 
+  router.delete("/", (_request, response) => {
+    response.status(405).json({
+      error: "Campus records cannot be deleted. Deactivate the campus instead.",
+    });
+  });
+
+  router.delete("/:campusId", (_request, response) => {
+    response.status(405).json({
+      error: "Campus records cannot be deleted. Deactivate the campus instead.",
+    });
+  });
+
   router.get(
     "/",
     run(async (_request, response) => {
@@ -147,18 +159,6 @@ export function createCampusRouter(middleware: CampusRouteMiddleware) {
       });
     }),
   );
-
-  router.delete("/", (_request, response) => {
-    response.status(403).json({
-      error: "Campuses cannot be deleted. Deactivate the campus instead.",
-    });
-  });
-
-  router.delete("/:campusId", (_request, response) => {
-    response.status(403).json({
-      error: "Campuses cannot be deleted. Deactivate the campus instead.",
-    });
-  });
 
   return router;
 }

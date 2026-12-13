@@ -4,59 +4,75 @@ import {
   getStudentActor,
   type StudentActor,
 } from "../students/student-access";
-import { pfExecutiveRoleNames } from "../messaging/messaging-service";
 import { InformationModuleError } from "./information-errors";
 
 export type InformationActor = StudentActor;
 
 export const getInformationActor = getStudentActor;
 
-const pfWorkspaceRoleSet = new Set<string>(pfExecutiveRoleNames);
-const leadershipViewerRoles = new Set<string>([
+export const PEACE_FORUM_INFORMATION_ROLES = new Set([
+  "Peace Forum President",
+  "Peace Forum Vice President",
+  "Secretary",
+  "President's Representative",
+  "Peace Values Education",
+  "Women Affairs",
+  "Media and Communication",
+  "Rapid Response and Early Warning",
+  "Command Post",
+  "Campus Police",
+]);
+
+export const UNIVERSITY_LEADERSHIP_INFORMATION_ROLES = new Set([
   "University President",
   "University Vice President",
   "President's Office Chairman",
 ]);
 
 export function isPeaceForumMember(actor: InformationActor) {
-  return [...actor.roles].some((role) => pfWorkspaceRoleSet.has(role));
+  return [...actor.roles].some((role) => PEACE_FORUM_INFORMATION_ROLES.has(role));
 }
 
-export function isUniversityLeadershipViewer(actor: InformationActor) {
-  return !isPeaceForumMember(actor) && [...actor.roles].some((role) => leadershipViewerRoles.has(role));
+export function isUniversityPresident(actor: InformationActor) {
+  return actor.roles.has("University President");
+}
+
+export function isUniversityLeadership(actor: InformationActor) {
+  return (
+    !isPeaceForumMember(actor) &&
+    [...actor.roles].some((role) => UNIVERSITY_LEADERSHIP_INFORMATION_ROLES.has(role))
+  );
 }
 
 export function isReviewer(actor: InformationActor) {
-  return isPeaceForumMember(actor) && actor.permissions.has("information:review");
+  return (
+    isPeaceForumMember(actor) && actor.permissions.has("information:review")
+  );
 }
 
-export function requireInformationAccess(actor: InformationActor) {
-  if (actor.roles.has("System Administrator") || actor.roles.has("President's Office Staff")) {
-    throw new InformationModuleError(
-      "You are not authorized to access the Information Flow workspace.",
-      403,
-      "INFORMATION_PERMISSION_DENIED",
-    );
-  }
-  const hasPermission =
-    actor.permissions.has("information:read") ||
-    actor.permissions.has("information:submit") ||
-    actor.permissions.has("information:review") ||
-    actor.permissions.has("information:forward");
-  if (!hasPermission || (!isPeaceForumMember(actor) && !isUniversityLeadershipViewer(actor))) {
-    throw new InformationModuleError(
-      "You are not authorized to perform this information operation.",
-      403,
-      "INFORMATION_PERMISSION_DENIED",
-    );
-  }
+export function canForwardInformation(actor: InformationActor) {
+  return (
+    actor.roles.has("Peace Forum President") &&
+    actor.permissions.has("information:forward")
+  );
+}
+
+export function canUniversityApproveInformation(actor: InformationActor) {
+  return (
+    actor.roles.has("University President") &&
+    actor.permissions.has("information:forwarded:read")
+  );
 }
 
 export function requireInformationPermission(
   actor: InformationActor,
-  permission: "information:read" | "information:submit" | "information:review" | "information:forward",
+  permission:
+    | "information:read"
+    | "information:submit"
+    | "information:review"
+    | "information:forward"
+    | "information:forwarded:read",
 ) {
-  requireInformationAccess(actor);
   if (!actor.permissions.has(permission)) {
     throw new InformationModuleError(
       "You are not authorized to perform this information operation.",
@@ -66,34 +82,72 @@ export function requireInformationPermission(
   }
 }
 
+export function requireInformationAccess(actor: InformationActor) {
+  if (
+    isPeaceForumMember(actor) &&
+    (actor.permissions.has("information:read") ||
+      actor.permissions.has("information:submit") ||
+      actor.permissions.has("information:review"))
+  ) {
+    return;
+  }
+  if (
+    isUniversityLeadership(actor) &&
+    actor.permissions.has("information:forwarded:read")
+  ) {
+    return;
+  }
+  throw new InformationModuleError(
+    "You are not authorized to access Information Flow.",
+    403,
+    "INFORMATION_PERMISSION_DENIED",
+  );
+}
+
+// Information Flow is a Peace Forum workspace:
+// - Peace Forum members see internal Peace Forum submissions.
+// - University President sees ONLY submissions formally forwarded by the Peace
+//   Forum President.
+// - University Vice Presidents and President's Office Chairman see ONLY
+//   forwarded submissions after University President approval/distribution.
+// - System Administrator and President's Office Staff are denied access.
 export function visibilityFilter(
   actor: InformationActor,
 ): Prisma.InformationSubmissionWhereInput {
-  if (actor.roles.has("System Administrator") || actor.roles.has("President's Office Staff")) {
-    return { id: "__forbidden__" };
+  if (isPeaceForumMember(actor)) {
+    if (
+      actor.permissions.has("information:read") ||
+      actor.permissions.has("information:review")
+    ) {
+      return {};
+    }
+    return { createdById: actor.id };
   }
-  if (isReviewer(actor) || isPeaceForumMember(actor)) {
-    return {};
+  if (
+    isUniversityPresident(actor) &&
+    actor.permissions.has("information:forwarded:read")
+  ) {
+    return { forwardedToLeadership: true };
   }
-  if (actor.roles.has("University President")) {
-    return { forwardedAt: { not: null } };
-  }
-  if (actor.roles.has("President's Office Chairman")) {
+  if (
+    isUniversityLeadership(actor) &&
+    actor.permissions.has("information:forwarded:read")
+  ) {
     return {
-      forwardedAt: { not: null },
-      OR: [{ presidentApprovedAt: null }, { distributedToUserIds: { has: actor.id } }],
-    };
-  }
-  if (actor.roles.has("University Vice President")) {
-    return {
-      forwardedAt: { not: null },
+      forwardedToLeadership: true,
       presidentApprovedAt: { not: null },
-      distributedToUserIds: { has: actor.id },
     };
   }
-  return { id: "__forbidden__" };
+  throw new InformationModuleError(
+    "You are not authorized to access Information Flow.",
+    403,
+    "INFORMATION_PERMISSION_DENIED",
+  );
 }
 
 export function canSubmitToCampus(actor: InformationActor, campusId: string) {
-  return isReviewer(actor) || canAccessCampus(actor, campusId);
+  return (
+    isPeaceForumMember(actor) &&
+    (isReviewer(actor) || canAccessCampus(actor, campusId))
+  );
 }
