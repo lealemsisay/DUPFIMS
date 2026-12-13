@@ -805,12 +805,6 @@ export async function sendChatMessage(
       });
       await notifyApprovers(tx, created.id, sender.fullName, preview);
     } else {
-      await enqueueNotification(tx, {
-        dedupeKey: `chat-message-sent:${created.id}:${actorId}`,
-        recipientId: actorId,
-        title: "Message sent",
-        message: `Your message "${preview.slice(0, 80)}" was sent.`,
-      });
       await notifyParticipants(
         tx,
         conversationId,

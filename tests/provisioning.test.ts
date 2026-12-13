@@ -1,4 +1,4 @@
-﻿import "./setup-env";
+import "./setup-env";
 import assert from "node:assert/strict";
 import { Prisma } from "@prisma/client";
 import type { AddressInfo } from "node:net";
@@ -849,24 +849,11 @@ test("creator policy strictly enforces role-target matrix in backend and API and
     (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
   );
 
-  // 3. Secretary: pending for PF Vice Presidents ONLY.
-  const secCreatedVp = await submitAccountRequest(secActor.id, "Secretary", {
-    fullName: "Secretary Requested PF VP",
-    username: "sec.pfvp",
-    email: "sec.pfvp@test.local",
-    phoneNumber: null,
-    password: "Temp1234",
-    roleId: pfVpRoleId,
-    campusId: null,
-    organizationalUnitId: null,
-    mustChangePassword: true,
-  });
-  assert.equal(secCreatedVp.status, "PENDING_APPROVAL");
-  assert.equal(secCreatedVp.role.name, "Peace Forum Vice President");
-  for (const deniedRoleId of [repRoleId, secretaryRoleId, womenRoleId, staffRoleId]) {
+  // 3. Secretary no longer has account-request creation permission.
+  for (const deniedRoleId of [pfVpRoleId, repRoleId, secretaryRoleId, womenRoleId, staffRoleId]) {
     await assert.rejects(
       () =>
-        submitAccountRequest(secActor.id, "Secretary", {
+        submitAccountRequest(secActor.id, "Secretary" as never, {
           fullName: "Secretary Denied",
           username: "sec.denied",
           email: "sec.denied@test.local",
@@ -881,39 +868,24 @@ test("creator policy strictly enforces role-target matrix in backend and API and
     );
   }
 
-  // 4. President's Office Staff: pending for PF Vice Presidents ONLY.
-  const poStaffCreatedVp = await submitAccountRequest(
-    poStaffActor.id,
-    "President's Office Staff",
-    {
-      fullName: "PO Staff Requested PF VP",
-      username: "postaff.pfvp",
-      email: "postaff.pfvp@test.local",
-      phoneNumber: null,
-      password: "Temp1234",
-      roleId: pfVpRoleId,
-      campusId: null,
-      organizationalUnitId: null,
-      mustChangePassword: true,
-    },
-  );
-  assert.equal(poStaffCreatedVp.status, "PENDING_APPROVAL");
-  assert.equal(poStaffCreatedVp.role.name, "Peace Forum Vice President");
-  await assert.rejects(
-    () =>
-      submitAccountRequest(poStaffActor.id, "President's Office Staff", {
-        fullName: "PO Staff Denied Rep",
-        username: "postaff.denied",
-        email: "postaff.denied@test.local",
-        phoneNumber: null,
-        password: "Temp1234",
-        roleId: repRoleId,
-        campusId: null,
-        organizationalUnitId: null,
-        mustChangePassword: true,
-      }),
-    (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
-  );
+  // 4. President's Office Staff no longer has account-request creation permission.
+  for (const deniedRoleId of [pfVpRoleId, repRoleId]) {
+    await assert.rejects(
+      () =>
+        submitAccountRequest(poStaffActor.id, "President's Office Staff" as never, {
+          fullName: "PO Staff Denied",
+          username: "postaff.denied",
+          email: "postaff.denied@test.local",
+          phoneNumber: null,
+          password: "Temp1234",
+          roleId: deniedRoleId,
+          campusId: null,
+          organizationalUnitId: null,
+          mustChangePassword: true,
+        }),
+      (error: unknown) => error instanceof AccountRequestServiceError && error.status === 403,
+    );
+  }
 
   // 5. Peace Forum Vice President + forged roles are rejected everywhere.
   await assert.rejects(
@@ -959,7 +931,7 @@ test("creator policy strictly enforces role-target matrix in backend and API and
   assert.equal(pfLogin.status, 200);
   const pfCookie = sessionCookieFrom(pfLogin)!;
   const apiDenied = await request(
-    `/api/account-requests/${secCreatedVp.id}/decision`,
+    `/api/account-requests/${chairmanCreated.id}/decision`,
     {
       method: "POST",
       cookie: pfCookie,

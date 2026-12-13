@@ -1,4 +1,4 @@
-﻿import "./setup-env";
+import "./setup-env";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { prisma } from "../backend/prisma";
@@ -193,9 +193,9 @@ test("unauthorized creators and forged role names are rejected", async () => {
     (error: unknown) =>
       error instanceof AccountRequestServiceError && error.status === 403,
   );
-  // Secretary may only create Peace Forum Vice President requests, never President's Representative.
+  // Secretary no longer has account-request creation permission.
   await assert.rejects(
-    () => submitAccountRequest(secretaryId, "Secretary", withRole),
+    () => submitAccountRequest(secretaryId, "Secretary" as never, withRole),
     (error: unknown) =>
       error instanceof AccountRequestServiceError && error.status === 403,
   );

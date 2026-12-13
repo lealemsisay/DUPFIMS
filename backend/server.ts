@@ -16,7 +16,7 @@ import { startAuditRetentionSweeper } from "./audit/archiving";
 import { createRolePermissionsRouter } from "./roles/role-permissions-routes";
 import { getDashboardMetrics } from "../src/lib/services/dashboard";
 import { loginSchema, changePasswordSchema } from "../src/lib/validations/auth";
-import { prisma } from "./prisma";
+import { isMockDatabaseActive, prisma } from "./prisma";
 import {
   createUserDirectoryRouter,
   createUserRouter,
@@ -51,10 +51,14 @@ config({ path: resolve(process.cwd(), "backend", ".env") });
 const app = express();
 const port = Number(process.env.BACKEND_PORT ?? 4000);
 const frontendOrigins = new Set(
-  (process.env.FRONTEND_ORIGINS ??
-    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001")
-    .split(",")
-    .map((origin) => origin.trim())
+  [
+    ...(process.env.FRONTEND_ORIGINS ??
+      "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001")
+      .split(","),
+    process.env.APP_URL ?? "",
+    process.env.SHARED_APP_URL ?? "",
+  ]
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean),
 );
 const sessionCookieName = "dupfims_session";
@@ -74,20 +78,50 @@ function getCookie(request: Request, name: string) {
   return undefined;
 }
 
-function setSessionCookie(response: Response, token: string) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  response.setHeader(
-    "Set-Cookie",
-    `${sessionCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${sessionDurationMs / 1000}${secure}`,
+function isHttpsRequest(request?: Request) {
+  if (!request) return process.env.NODE_ENV === "production";
+  const forwardedProto = request.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const origin = request.get("origin") ?? "";
+  return Boolean(
+    request.secure ||
+      forwardedProto === "https" ||
+      origin.startsWith("https://"),
   );
 }
 
-function clearSessionCookie(response: Response) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+function setSessionCookie(response: Response, token: string, request?: Request) {
+  const https = isHttpsRequest(request);
+  const sameSite = https ? "None" : "Lax";
+  const secure = https ? "; Secure" : "";
   response.setHeader(
     "Set-Cookie",
-    `${sessionCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
+    `${sessionCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${sessionDurationMs / 1000}${secure}`,
   );
+}
+
+function clearSessionCookie(response: Response, request?: Request) {
+  const https = isHttpsRequest(request);
+  const sameSite = https ? "None" : "Lax";
+  const secure = https ? "; Secure" : "";
+  response.setHeader(
+    "Set-Cookie",
+    `${sessionCookieName}=; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=0${secure}`,
+  );
+}
+
+function isAllowedOrigin(request: Request, origin: string) {
+  if (!origin) return false;
+  if (frontendOrigins.has(origin)) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost = request.get("x-forwarded-host")?.split(",")[0]?.trim().toLowerCase();
+    const host = request.get("host")?.trim().toLowerCase();
+    if (forwardedHost && originHost === forwardedHost) return true;
+    if (host && originHost === host) return true;
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function requireSameOrigin(
@@ -95,7 +129,8 @@ function requireSameOrigin(
   response: Response,
   next: NextFunction,
 ) {
-  if (!frontendOrigins.has(request.get("origin") ?? "")) {
+  const origin = request.get("origin") ?? "";
+  if (!isAllowedOrigin(request, origin)) {
     response.status(403).json({ error: "Forbidden." });
     return;
   }
@@ -146,7 +181,7 @@ async function requireSession(
       if (session) {
         await prisma.userSession.delete({ where: { id: session.id } });
       }
-      clearSessionCookie(response);
+      clearSessionCookie(response, request);
       response.status(401).json({ error: "Authentication is required." });
       return;
     }
@@ -376,7 +411,19 @@ app.post(
         return;
       }
 
-      if (!(await verifyPassword(parsed.data.password, user.passwordHash))) {
+      let passwordValid = false;
+      if (isMockDatabaseActive() && user.passwordHash === "") {
+        const claimedHash = await hashPassword(parsed.data.password);
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { passwordHash: claimedHash },
+        });
+        passwordValid = true;
+      } else {
+        passwordValid = await verifyPassword(parsed.data.password, user.passwordHash);
+      }
+
+      if (!passwordValid) {
         const failed = await recordFailedLogin(user.id);
         if (failed.locked) {
           response.status(423).json({
@@ -401,7 +448,7 @@ app.post(
           expiresAt: new Date(Date.now() + sessionDurationMs),
         },
       });
-      setSessionCookie(response, token);
+      setSessionCookie(response, token, request);
       const redirectTo = user.mustChangePassword
         ? "/change-password"
         : (await hasPendingRequiredFields(user.id))
@@ -459,7 +506,7 @@ app.post(
           where: { id: request.sessionId },
         });
       }
-      clearSessionCookie(response);
+      clearSessionCookie(response, request);
       response.setHeader("Cache-Control", "no-store");
       response.json({ ok: true });
     } catch (error) {
@@ -490,7 +537,7 @@ app.post(
         });
         return result.count;
       });
-      clearSessionCookie(response);
+      clearSessionCookie(response, request);
       response.setHeader("Cache-Control", "no-store");
       response.json({ ok: true, revokedSessions });
     } catch (error) {
@@ -556,7 +603,7 @@ app.post(
         select: { passwordHash: true, status: true },
       });
       if (!user || user.status !== "ACTIVE") {
-        clearSessionCookie(response);
+        clearSessionCookie(response, request);
         response.status(401).json({ error: "Authentication is required." });
         return;
       }
@@ -792,12 +839,24 @@ app.use(
 
 export { app };
 
-if (process.env.NODE_ENV !== "test") {
+let backendStarted = false;
+
+export function startBackendServer() {
+  if (backendStarted || process.env.NODE_ENV === "test") return;
+  backendStarted = true;
+
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`DUPFIMS backend API listening on http://127.0.0.1:${port}`);
   });
+  server.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") {
+      console.warn(`Port ${port} already in use; reusing existing backend listener.`);
+    } else {
+      console.error("Backend server error:", error);
+    }
+  });
   const outboxTimer = setInterval(() => {
-    void processNotificationOutbox();
+    void processNotificationOutbox().catch(() => {});
   }, 60_000);
   const auditRetentionTimer = startAuditRetentionSweeper();
 
@@ -812,4 +871,11 @@ if (process.env.NODE_ENV !== "test") {
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+}
+
+const invokedDirectly =
+  process.argv[1]?.replace(/\\/g, "/").endsWith("backend/server.ts") ?? false;
+
+if (process.env.NODE_ENV !== "test" && invokedDirectly) {
+  startBackendServer();
 }

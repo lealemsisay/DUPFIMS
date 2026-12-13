@@ -4,16 +4,20 @@ import { ZodError } from "zod";
 import { InformationModuleError } from "./information-errors";
 import {
   createSubmission,
+  forwardSubmission,
   getOptions,
   getSubmission,
   listSubmissions,
   reviewSubmission,
+  universityApproveSubmission,
   updateSubmission,
 } from "./information-service";
 import {
   createInformationSchema,
+  forwardInformationSchema,
   informationQuerySchema,
   reviewInformationSchema,
+  universityApproveInformationSchema,
   updateInformationSchema,
 } from "./information-validation";
 
@@ -128,6 +132,36 @@ export function createInformationRouter({
       const input = reviewInformationSchema.parse(request.body);
       response.json(
         await reviewSubmission(
+          request.authenticatedUser!.id,
+          paramValue(request.params.submissionId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/:submissionId/forward",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = forwardInformationSchema.parse(request.body ?? {});
+      response.json(
+        await forwardSubmission(
+          request.authenticatedUser!.id,
+          paramValue(request.params.submissionId),
+          input,
+        ),
+      );
+    }),
+  );
+
+  router.post(
+    "/:submissionId/university-approve",
+    requireSameOrigin,
+    run(async (request, response) => {
+      const input = universityApproveInformationSchema.parse(request.body ?? {});
+      response.json(
+        await universityApproveSubmission(
           request.authenticatedUser!.id,
           paramValue(request.params.submissionId),
           input,

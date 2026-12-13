@@ -15,14 +15,17 @@ import {
 } from "./account-request-validation";
 import {
   allowedTargetRoleNamesForActor,
+  approvableTargetRoleNamesForActor,
+  approverTargetRoleNames,
   creatorTargetRoleNames,
   organizationalUnitRoleNames,
   universityWideCampusRoleNames,
+  type AccountApproverRole,
   type AccountCreatorRole,
 } from "./assignable-roles";
 import type { z } from "zod";
 
-type AccountRequestRole = AccountCreatorRole;
+type AccountRequestRole = AccountCreatorRole | AccountApproverRole;
 
 type RequestActorRole = {
   name: string;
@@ -54,6 +57,7 @@ export async function resolveAccountRequestActor(userId: string) {
 
 export function getAccountRequestActor(roles: RequestActorRole[]) {
   const allowedTargetRoles = allowedTargetRoleNamesForActor(roles);
+  const approvableTargetRoles = approvableTargetRoleNamesForActor(roles);
   const creatorRole = roles.find(
     ({ name, permissions }) =>
       Object.hasOwn(creatorTargetRoleNames, name) &&
@@ -61,10 +65,13 @@ export function getAccountRequestActor(roles: RequestActorRole[]) {
   );
   const approverRole = roles.find(
     ({ name, permissions }) =>
-      name === "University President" &&
+      Object.hasOwn(approverTargetRoleNames, name) &&
       permissions.includes("users:approve"),
   );
-  if ((!creatorRole || allowedTargetRoles.size === 0) && !approverRole) {
+  if (
+    (!creatorRole || allowedTargetRoles.size === 0) &&
+    (!approverRole || approvableTargetRoles.size === 0)
+  ) {
     throw new AccountRequestServiceError(
       "You are not authorized to submit or review account requests.",
       403,
@@ -72,9 +79,10 @@ export function getAccountRequestActor(roles: RequestActorRole[]) {
   }
   return {
     role: (approverRole?.name ?? creatorRole?.name) as AccountRequestRole,
-    canApprove: Boolean(approverRole),
+    canApprove: Boolean(approverRole && approvableTargetRoles.size > 0),
     canRequest: Boolean(creatorRole && allowedTargetRoles.size > 0),
     allowedTargetRoles,
+    approvableTargetRoles,
   };
 }
 
@@ -136,20 +144,18 @@ async function requireAccountCreator(userId: string, targetRoleId?: string) {
   return allowedTargetRoles;
 }
 
-async function requireUniversityPresidentAuthorizer(userId: string) {
+async function requireAccountApprover(userId: string) {
   const roles = await loadActorRoles(userId);
-  const isUniversityPresident =
-    roles?.some(
-      ({ name, permissions }) =>
-        name === "University President" &&
-        permissions.includes("users:approve"),
-    ) ?? false;
-  if (!isUniversityPresident) {
+  const approvableTargetRoles = roles
+    ? approvableTargetRoleNamesForActor(roles)
+    : new Set<string>();
+  if (approvableTargetRoles.size === 0) {
     throw new AccountRequestServiceError(
-      "Only the University President can decide account requests.",
+      "You are not authorized to decide account requests.",
       403,
     );
   }
+  return approvableTargetRoles;
 }
 
 async function validateInput(
@@ -348,11 +354,14 @@ export async function submitAccountRequest(
 
 export async function listRequestsForActor(
   actorId: string,
-  canApprove: boolean,
+  _canApprove: boolean,
   input: z.infer<typeof accountRequestListSchema>,
 ) {
+  const actor = await resolveAccountRequestActor(actorId);
   return listAccountRequests({
-    ...(canApprove ? {} : { requesterId: actorId }),
+    ...(actor.canApprove
+      ? { roleNames: [...actor.approvableTargetRoles] }
+      : { requesterId: actorId }),
     ...(input.status ? { status: input.status } : {}),
   });
 }
@@ -360,10 +369,16 @@ export async function listRequestsForActor(
 export async function getRequestForActor(
   requestId: string,
   actorId: string,
-  canApprove: boolean,
+  _canApprove: boolean,
 ) {
+  void _canApprove;
+  const actor = await resolveAccountRequestActor(actorId);
   const request = await getAccountRequest(requestId);
-  if (!request || (!canApprove && request.requester.id !== actorId)) {
+  const authorizedAsApprover =
+    actor.canApprove &&
+    Boolean(request && actor.approvableTargetRoles.has(request.role.name));
+  const authorizedAsRequester = Boolean(request && request.requester.id === actorId);
+  if (!request || (!authorizedAsApprover && !authorizedAsRequester)) {
     throw new AccountRequestServiceError("Account request not found.", 404);
   }
   return request;
@@ -375,9 +390,9 @@ export async function decideRequest(
   _canApprove: boolean,
   input: z.infer<typeof accountRequestDecisionSchema>,
 ) {
-  // University President is the SOLE authorizer. Verify actor identity +
-  // role on the backend; never trust a passed canApprove flag or rely on UI.
-  await requireUniversityPresidentAuthorizer(actorId);
+  void _canApprove;
+  // Verify actor identity, approval permission, and target-role scope from DB.
+  await requireAccountApprover(actorId);
   return decideAccountRequest(requestId, actorId, input.decision, input.reason);
 }
 

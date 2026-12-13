@@ -20,6 +20,7 @@ import { ReadableErrorAlert } from "./readable-error-alert";
 import { RowActionMenu } from "./row-action-menu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { formatAuditEntry } from "@/lib/audit-formatter";
 import { apiError } from "@/lib/readable-errors";
 
 type UserStatus = "ACTIVE" | "INACTIVE" | "SUSPENDED" | "LOCKED" | "ARCHIVED";
@@ -75,7 +76,10 @@ type UserOptions = {
   organizationalUnits: Assignment[];
   positions?: UniversityVicePresidentPosition[];
 };
-type UserManagerRole = "System Administrator" | "Peace Forum President";
+type UserManagerRole =
+  | "System Administrator"
+  | "Peace Forum President"
+  | "University President";
 type AuditEntry = {
   id: string;
   action: string;
@@ -321,6 +325,7 @@ export function UserManagement({
   managerRole: UserManagerRole;
 }) {
   const systemAdministrator = managerRole === "System Administrator";
+  const universityPresident = managerRole === "University President";
   const [options, setOptions] = useState<UserOptions>();
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [requests, setRequests] = useState<AccountRequestSummary[]>([]);
@@ -343,6 +348,7 @@ export function UserManagement({
   const [delegationEndsAt, setDelegationEndsAt] = useState("");
   const [form, setForm] = useState<UserForm>(emptyForm);
   const [roleValue, setRoleValue] = useState("");
+  const [roleReason, setRoleReason] = useState("");
   const [resetPassword, setResetPassword] = useState("");
   const [resetConfirmation, setResetConfirmation] = useState("");
   const [resetTokenResult, setResetTokenResult] = useState<{
@@ -393,15 +399,31 @@ export function UserManagement({
               "President's Office Chairman",
               "President's Office Staff",
             ]
-          : [
-              "President's Representative",
-              "Peace Values Education",
-              "Women Affairs",
-              "Media and Communication",
-              "Rapid Response and Early Warning",
-              "Command Post",
-              "Campus Police",
-            ],
+          : managerRole === "University President"
+            ? [
+                "Peace Forum President",
+                "Peace Forum Vice President",
+                "Secretary",
+                "President's Representative",
+                "Peace Values Education",
+                "Women Affairs",
+                "Media and Communication",
+                "Rapid Response and Early Warning",
+                "Command Post",
+                "Campus Police",
+                "University Vice President",
+                "President's Office Chairman",
+                "President's Office Staff",
+              ]
+            : [
+                "President's Representative",
+                "Peace Values Education",
+                "Women Affairs",
+                "Media and Communication",
+                "Rapid Response and Early Warning",
+                "Command Post",
+                "Campus Police",
+              ],
       ),
     [managerRole],
   );
@@ -757,6 +779,11 @@ export function UserManagement({
       closePanel();
       return;
     }
+    const reason = roleReason.trim();
+    if (!reason) {
+      setError("Enter a reason before changing this user's role.");
+      return;
+    }
     if (!window.confirm("Change this user's assigned role? Their permissions will change immediately.")) {
       return;
     }
@@ -765,7 +792,7 @@ export function UserManagement({
     try {
       await requestJson(`/api/users/${encodeURIComponent(activeUser.id)}/role`, {
         method: "PATCH",
-        body: JSON.stringify({ roleId: roleValue }),
+        body: JSON.stringify({ roleId: roleValue, confirm: true, reason }),
       });
       setNotice("The user's role was changed.");
       closePanel();
@@ -816,6 +843,7 @@ export function UserManagement({
   function startRoleChange(user: ManagedUser) {
     setActiveUser(user);
     setRoleValue(user.roles[0]?.role.id ?? "");
+    setRoleReason("");
     setError("");
     setPanel("role");
   }
@@ -1160,85 +1188,23 @@ export function UserManagement({
     return sorted;
   }, [sortDirection, sortKey, users]);
 // rendered records are appended; nothing is sliced away
-  const sectionDefinitions = systemAdministrator
-    ? [
-        {
-          key: "peace-forum-president",
-          title: "Peace Forum President",
-          roleNames: ["Peace Forum President"],
-        },
-        {
-          key: "peace-forum-executive",
-          title: "Peace Forum Executive Members",
-          roleNames: ["Peace Forum Vice President", "Secretary"],
-        },
-        {
-          key: "university-president",
-          title: "University President",
-          roleNames: ["University President"],
-        },
-        {
-          key: "university-vice-presidents",
-          title: "University Vice Presidents",
-          roleNames: ["University Vice President"],
-        },
-        {
-          key: "presidents-office",
-          title: "President's Office",
-          roleNames: ["President's Office Chairman", "President's Office Staff"],
-        },
-        {
-          key: "other-authorized-users",
-          title: "Other Authorized Users",
-          roleNames: null,
-        },
-      ]
-    : [
-        {
-          key: "peace-forum-president",
-          title: "Peace Forum President",
-          roleNames: ["Peace Forum President"],
-        },
-        {
-          key: "peace-forum-executive",
-          title: "Peace Forum Executive Members",
-          roleNames: ["Peace Forum Vice President", "Secretary"],
-        },
-        {
-          key: "other-authorized-users",
-          title: "Other Authorized Users",
-          roleNames: null,
-        },
-      ];
+  const visibleUsers = useMemo(
+    () =>
+      systemAdministrator
+        ? sortedUsers
+        : sortedUsers.filter(
+            (user) => !user.roles.some(({ role }) => role.name === "System Administrator"),
+          ),
+    [sortedUsers, systemAdministrator],
+  );
 
-  function usersInSection(roleNames: string[] | null) {
-    const assigned = new Set<string>();
-    for (const definition of sectionDefinitions) {
-      if (definition.roleNames) {
-        for (const name of definition.roleNames) assigned.add(name);
-      }
-    }
-    return sortedUsers.filter((user) => {
-      const names = user.roles.map(({ role }) => role.name);
-      if (roleNames === null) return !names.some((name) => assigned.has(name));
-      return names.some((name) => roleNames.includes(name));
-    });
-  }
-
-  function renderUserSection(
-    definition: (typeof sectionDefinitions)[number],
-  ) {
-    const sectionUsers = usersInSection(definition.roleNames);
+  function renderUnifiedAccountsTable() {
     return (
-      <section
-        className="user-list-card"
-        aria-label={definition.title}
-        key={definition.key}
-      >
+      <section className="user-list-card" aria-label="Authorized User Accounts">
         <header className="user-section-header">
-          <h2>{definition.title}</h2>
+          <h2>Authorized Accounts</h2>
           <span>
-            {sectionUsers.length} account{sectionUsers.length === 1 ? "" : "s"}
+            {totalUsers || visibleUsers.length} account{(totalUsers || visibleUsers.length) === 1 ? "" : "s"}
           </span>
         </header>
         <div className="user-table-wrap">
@@ -1299,9 +1265,9 @@ export function UserManagement({
             <tbody>
               {loading ? (
                 <tr><td colSpan={7} className="user-table-message">Loading accounts…</td></tr>
-              ) : sectionUsers.length === 0 ? (
+              ) : visibleUsers.length === 0 ? (
                 <tr><td colSpan={7} className="user-table-message">No accounts match these filters.</td></tr>
-              ) : sectionUsers.map((user) => {
+              ) : visibleUsers.map((user) => {
                 const protectedAccount =
                   user.isProtectedAccount ||
                   user.roles.some(({ role }) => role.name === "System Administrator");
@@ -1309,6 +1275,10 @@ export function UserManagement({
                   user.roles.length > 0 &&
                   user.roles.every(({ role }) => manageableRoleNames.has(role.name));
                 const canManageAccount = inManagedScope && !protectedAccount;
+                const canChangeUserRole =
+                  (managerRole === "Peace Forum President" &&
+                    roleName(user) !== "Peace Forum President") ||
+                  (universityPresident && roleName(user) !== "University President");
                 const actions = [
                   {
                     label: "View account and history",
@@ -1328,8 +1298,7 @@ export function UserManagement({
                           label: "Edit account",
                           onSelect: () => startEdit(user),
                         },
-                        ...(managerRole === "Peace Forum President" &&
-                        roleName(user) !== "Peace Forum President"
+                        ...(canChangeUserRole
                           ? [
                               {
                                 label: "Change role",
@@ -1387,7 +1356,7 @@ export function UserManagement({
                   <tr key={user.id}>
                     <td data-label="Full name / username">
                       <span className="user-name-cell">
-                        <span className="messaging-avatar" aria-hidden="true">
+                        <span className="messaging-avatar">
                           <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
                         </span>
                         <span>
@@ -1541,7 +1510,9 @@ export function UserManagement({
           <p>
             {managerRole === "Peace Forum President"
               ? "Manage authorized Peace Forum representative and organizational-unit accounts."
-              : "Manage institutional leadership accounts and University Vice President positions."}
+              : universityPresident
+                ? "View authorized institutional and Peace Forum accounts, filter profiles, and perform permitted governance actions."
+                : "Manage institutional leadership accounts and University Vice President positions."}
           </p>
         </div>
         <div className="user-management-heading-actions">
@@ -1576,6 +1547,11 @@ export function UserManagement({
             <Link className="user-primary-button" href="/dashboard/account-requests">
               <UserPlus size={16} aria-hidden="true" />
               Submit account request
+            </Link>
+          ) : universityPresident ? (
+            <Link className="user-primary-button" href="/dashboard/account-approvals">
+              <Shield size={16} aria-hidden="true" />
+              Account approvals
             </Link>
           ) : (
             <button
@@ -1789,7 +1765,7 @@ export function UserManagement({
             </div>
           </section>
         ) : null}
-        {sectionDefinitions.map((definition) => renderUserSection(definition))}
+        {renderUnifiedAccountsTable()}
         {managerRole === "Peace Forum President" ? (
           <>
             {renderRequestSection(
@@ -1810,8 +1786,8 @@ export function UserManagement({
         hasMore={hasMore}
         loading={loadingMore}
         onLoadMore={loadMoreUsers}
-        loadedCount={sortedUsers.length}
-        totalCount={totalUsers || sortedUsers.length}
+        loadedCount={visibleUsers.length}
+        totalCount={totalUsers || visibleUsers.length}
       />
 
       {createOpen ? (
@@ -2014,14 +1990,17 @@ export function UserManagement({
             <h3 className="user-history-title">Position history</h3>
             {positionHistory.length === 0 ? <p className="user-empty-history">No position changes have been recorded.</p> : (
               <ol className="user-history-list">
-                {positionHistory.map((entry) => (
-                  <li key={entry.id}>
-                    <strong>{entry.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
-                    <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
-                    <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                    {entry.detail ? <code>{JSON.stringify(entry.detail)}</code> : null}
-                  </li>
-                ))}
+                {positionHistory.map((entry) => {
+                  const formatted = formatAuditEntry(entry.action, entry.detail, "Position");
+                  return (
+                    <li key={entry.id}>
+                      <strong>{formatted.actionLabel}</strong>
+                      <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
+                      <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+                      <p>{formatted.summary}</p>
+                    </li>
+                  );
+                })}
               </ol>
             )}
           </div>
@@ -2053,7 +2032,7 @@ export function UserManagement({
                       <strong>{decision.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
                       <span>{decision.actor ? `${decision.actor.fullName} (@${decision.actor.username})` : "System"}</span>
                       <time dateTime={decision.createdAt}>{formatDate(decision.createdAt)}</time>
-                      {decision.reason ? <code>{decision.reason}</code> : null}
+                      {decision.reason ? <p>{decision.reason}</p> : null}
                     </li>
                   ))}
                 </ol>
@@ -2061,8 +2040,7 @@ export function UserManagement({
             ) : null}
             {requestPanel.status === "PENDING_APPROVAL" ? (
               <p className="user-dialog-copy">
-                Pending requests are awaiting President&apos;s Office Chairman
-                authorization.
+                This account request is pending authorization from the designated approving authority.
               </p>
             ) : null}
           </div>
@@ -2171,14 +2149,17 @@ export function UserManagement({
             <h3 className="user-history-title">Account history</h3>
             {auditEntries.length === 0 ? <p className="user-empty-history">No account changes have been recorded.</p> : (
               <ol className="user-history-list">
-                {auditEntries.map((entry) => (
-                  <li key={entry.id}>
-                    <strong>{entry.action.replaceAll("_", " ").toLocaleLowerCase("en-US")}</strong>
-                    <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
-                    <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                    {entry.detail ? <code>{JSON.stringify(entry.detail)}</code> : null}
-                  </li>
-                ))}
+                {auditEntries.map((entry) => {
+                  const formatted = formatAuditEntry(entry.action, entry.detail, "User");
+                  return (
+                    <li key={entry.id}>
+                      <strong>{formatted.actionLabel}</strong>
+                      <span>{entry.actor ? `${entry.actor.fullName} (@${entry.actor.username})` : "System"}</span>
+                      <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+                      <p>{formatted.summary}</p>
+                    </li>
+                  );
+                })}
               </ol>
             )}
             {managerRole === "Peace Forum President" &&
@@ -2249,8 +2230,9 @@ export function UserManagement({
           <div className="user-form">
             <p className="user-dialog-copy">Changing the role immediately changes this account’s permissions. The System Administrator role cannot be assigned here.</p>
             <label>User role<select value={roleValue} onChange={(event) => setRoleValue(event.target.value)}>{options?.roles.filter((role) => role.changeAllowed).map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
+            <label>Reason for role change<textarea required rows={3} maxLength={1000} value={roleReason} onChange={(event) => setRoleReason(event.target.value)} placeholder="Record the official reason for this role change." /></label>
             {error ? <ReadableErrorAlert message={error} /> : null}
-            <div className="user-dialog-actions"><button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button><button type="button" className="user-primary-button" disabled={busy || !roleValue} onClick={() => void changeRole()}>{busy ? "Updating…" : "Change role"}</button></div>
+            <div className="user-dialog-actions"><button type="button" className="user-secondary-button" onClick={closePanel}>Cancel</button><button type="button" className="user-primary-button" disabled={busy || !roleValue || !roleReason.trim()} onClick={() => void changeRole()}>{busy ? "Updating…" : "Change role"}</button></div>
           </div>
         </Dialog>
       ) : null}

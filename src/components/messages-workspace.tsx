@@ -311,6 +311,7 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
       }).catch(() => undefined);
       if (requestId !== threadLoadSeqRef.current) return;
       await loadConversations();
+      window.dispatchEvent(new Event("dupfims:messages-updated"));
       window.setTimeout(scrollMessagesToBottom, 30);
     } catch (cause) {
       if (requestId === threadLoadSeqRef.current) {
@@ -322,9 +323,26 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
   }, [loadConversations, scrollMessagesToBottom]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadConversations(), 0);
-    return () => window.clearTimeout(timer);
-  }, [loadConversations]);
+    const timer = window.setTimeout(() => {
+      void loadConversations();
+      const params = new URLSearchParams(window.location.search);
+      const requestedId = params.get("conversation");
+      if (requestedId) {
+        void loadThread(requestedId);
+      }
+    }, 0);
+    const onOpenConversation = (event: Event) => {
+      const custom = event as CustomEvent<{ conversationId?: string }>;
+      if (custom.detail?.conversationId) {
+        void loadThread(custom.detail.conversationId);
+      }
+    };
+    window.addEventListener("dupfims:open-conversation", onOpenConversation);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("dupfims:open-conversation", onOpenConversation);
+    };
+  }, [loadConversations, loadThread]);
 
   useEffect(() => {
     activeThreadIdRef.current = thread?.id ?? null;

@@ -1,5 +1,9 @@
-﻿import { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
+import {
+  enqueueNotification,
+  processNotificationOutbox,
+} from "../notifications/notification-repository";
 import {
   exclusiveRoleNames,
   visibleRoleNamesFor,
@@ -330,7 +334,7 @@ export async function changeUserRole(
   organizationalUnitId: string | null,
   reason?: string,
 ) {
-  return prisma.$transaction(async (transaction) => {
+  const updated = await prisma.$transaction(async (transaction) => {
     const current = await transaction.user.findUnique({
       where: { id: userId },
       select: { status: true },
@@ -340,7 +344,7 @@ export async function changeUserRole(
       current?.status === "REJECTED"
     ) {
       throw new AccountAuthorizationError(
-        "Only the University President can decide account requests.",
+        "Only the authorized approver can decide pending account requests.",
       );
     }
     const previousRoles = await transaction.userRole.findMany({
@@ -388,11 +392,31 @@ export async function changeUserRole(
         },
       },
     });
-    return transaction.user.findUniqueOrThrow({
+    const updatedUser = await transaction.user.findUniqueOrThrow({
       where: { id: userId },
       select: userSelect,
     });
+    const universityPresidents = await transaction.user.findMany({
+      where: {
+        status: "ACTIVE",
+        roles: { some: { role: { name: "University President" } } },
+      },
+      select: { id: true },
+    });
+    const previousRoleLabel = previousRoleNames[0] ?? "Unassigned";
+    const eventStamp = Date.now();
+    for (const president of universityPresidents) {
+      await enqueueNotification(transaction, {
+        dedupeKey: `user-role-changed:${userId}:${roleId}:${eventStamp}:${president.id}`,
+        recipientId: president.id,
+        title: "Account role changed",
+        message: `${updatedUser.fullName} (@${updatedUser.username}) role changed from ${previousRoleLabel} to ${roleName}.`,
+      });
+    }
+    return updatedUser;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  await processNotificationOutbox();
+  return updated;
 }
 
 export async function changeUserStatus(
@@ -400,22 +424,17 @@ export async function changeUserStatus(
   userId: string,
   status: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "ARCHIVED",
 ) {
-  return prisma.$transaction(async (transaction) => {
-    // Phase 1A: no ordinary user-management path may activate, reopen or alter
-    // accounts awaiting University President authorization (or rejected
-    // accounts). Only `decideAccountRequest`, called after University
-    // President-only verification, may set PENDING_AUTHORIZATION -> ACTIVE.
-    // Blocks System Administrator bypass too.
+  const updated = await prisma.$transaction(async (transaction) => {
     const current = await transaction.user.findUnique({
       where: { id: userId },
       select: { status: true },
     });
     if (current?.status === "PENDING_AUTHORIZATION" || current?.status === "REJECTED") {
       throw new AccountAuthorizationError(
-        "Only the University President can decide account requests.",
+        "Only the authorized approver can decide pending account requests.",
       );
     }
-    const updated = await transaction.user.update({
+    const updatedUser = await transaction.user.update({
       where: { id: userId },
       data: { status },
       select: userSelect,
@@ -436,11 +455,37 @@ export async function changeUserStatus(
                 : "USER_DEACTIVATED",
         entityType: "User",
         entityId: userId,
-        detail: { status },
+        detail: {
+          status,
+          previousStatus: current?.status ?? null,
+          newStatus: status,
+        },
       },
     });
-    return updated;
+    if (status === "SUSPENDED") {
+      const universityPresidents = await transaction.user.findMany({
+        where: {
+          status: "ACTIVE",
+          roles: { some: { role: { name: "University President" } } },
+        },
+        select: { id: true },
+      });
+      const eventStamp = Date.now();
+      for (const president of universityPresidents) {
+        await enqueueNotification(transaction, {
+          dedupeKey: `user-suspended:${userId}:${eventStamp}:${president.id}`,
+          recipientId: president.id,
+          title: "Account suspended",
+          message: `${updatedUser.fullName} (@${updatedUser.username}) account was suspended.`,
+        });
+      }
+    }
+    return updatedUser;
   });
+  if (status === "SUSPENDED") {
+    await processNotificationOutbox();
+  }
+  return updated;
 }
 
 export const LOGIN_LOCKOUT_THRESHOLD = 5;

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { formatAuditEntry } from "@/lib/audit-formatter";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -1492,11 +1493,23 @@ function HistoryTab({ history }: { history: CaseHistoryEntry[] }) {
                     {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     {isOpen ? "Hide details" : "Show details"}
                   </button>
-                  {isOpen && (
-                    <pre style={{ margin: "6px 0 0", fontSize: 11, color: "#52635a", background: "#f7faf8", border: "1px solid var(--line)", borderRadius: 3, padding: "8px 10px", overflowX: "auto", fontFamily: "monospace" }}>
-                      {JSON.stringify(entry.detail, null, 2)}
-                    </pre>
-                  )}
+                  {isOpen && (() => {
+                    const formatted = formatAuditEntry(entry.action, entry.detail, "DisciplinaryCase");
+                    return (
+                      <div className="audit-case-detail-box">
+                        <p className="audit-readable-description">{formatted.summary}</p>
+                        {formatted.changes.length > 0 ? (
+                          <ul className="audit-detail-list">
+                            {formatted.changes.map((item, idx) => (
+                              <li key={`${entry.id}-d-${idx}`}>
+                                <span className="audit-detail-key">{item.label}:</span> {item.value}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

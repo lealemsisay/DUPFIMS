@@ -4,6 +4,7 @@ import { ArrowLeft, Pencil, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StudentForm } from "./student-form";
+import { formatAuditEntry } from "@/lib/audit-formatter";
 import type { StudentDetail, StudentOptions } from "@/lib/student-types";
 
 function formatDate(value: string) {
@@ -118,14 +119,24 @@ export function StudentProfile({
                   {student.history.length === 0 ? (
                     <tr><td className="user-table-message" colSpan={4}>No history recorded.</td></tr>
                   ) : (
-                    student.history.map((entry) => (
-                      <tr key={entry.id}>
-                        <td>{formatDate(entry.createdAt)}</td>
-                        <td>{entry.action.replaceAll("_", " ")}</td>
-                        <td>{entry.actor ?? "System"}</td>
-                        <td><code>{JSON.stringify(entry.detail)}</code></td>
-                      </tr>
-                    ))
+                    student.history.map((entry) => {
+                      const formatted = formatAuditEntry(entry.action, entry.detail, "Student");
+                      return (
+                        <tr key={entry.id}>
+                          <td>{formatDate(entry.createdAt)}</td>
+                          <td>{formatted.actionLabel}</td>
+                          <td>{entry.actor ?? "System"}</td>
+                          <td>
+                            <span>{formatted.summary}</span>
+                            {formatted.changes.length > 0 ? (
+                              <span className="user-table-secondary">
+                                {formatted.changes.map((c) => `${c.label}: ${c.value}`).join(" · ")}
+                              </span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

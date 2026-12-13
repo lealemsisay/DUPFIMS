@@ -35,7 +35,13 @@ const modules = {
   information: {
     title: "Information Flow",
     description:
-      "Information submissions, early-warning updates, and review workflows will be available here.",
+      "Peace Forum information submissions, review workflow, and leadership forwarding.",
+    icon: ClipboardList,
+  },
+  "forwarded-information": {
+    title: "Forwarded Information",
+    description:
+      "Information formally forwarded by the Peace Forum President to university leadership.",
     icon: ClipboardList,
   },
   notifications: {
@@ -125,10 +131,13 @@ export default async function DashboardModulePage({
   if (module === "users") {
     const managerRole = session.user.roles.find(
       (role) =>
-        role === "System Administrator" || role === "Peace Forum President",
-    );
-    if (managerRole) return <UserManagement managerRole={managerRole} />;
-    // Leadership roles with users:read get a strictly read-only directory.
+        role === "System Administrator" ||
+        role === "Peace Forum President" ||
+        role === "University President",
+    ) as "System Administrator" | "Peace Forum President" | "University President" | undefined;
+    if (managerRole && session.user.permissions.includes("users:manage")) {
+      return <UserManagement managerRole={managerRole} />;
+    }
     if (session.user.permissions.includes("users:read")) {
       return <UserDirectoryReadonly />;
     }
@@ -139,15 +148,20 @@ export default async function DashboardModulePage({
   }
   if (module === "account-requests") return <AccountRequestWorkspace />;
   if (module === "account-approvals") {
-    const isUniversityPresident =
-      session.user.roles.includes("University President") &&
-      session.user.permissions.includes("users:approve");
-    if (!isUniversityPresident) notFound();
-    return <AccountApprovalWorkspace />;
+    const approverRole = session.user.roles.find(
+      (role) =>
+        role === "University President" ||
+        role === "President's Office Chairman",
+    ) as "University President" | "President's Office Chairman" | undefined;
+    if (!approverRole || !session.user.permissions.includes("users:approve")) {
+      notFound();
+    }
+    return <AccountApprovalWorkspace approverRole={approverRole} />;
   }
   if (module === "campuses") return <CampusManagement />;
   if (module === "notifications") return <NotificationsWorkspace />;
-  if (module === "information") return <InformationWorkspace currentUserId={session.user.id} />;
+  if (module === "information") return <InformationWorkspace currentUserId={session.user.id} mode="forum" />;
+  if (module === "forwarded-information") return <InformationWorkspace currentUserId={session.user.id} mode="forwarded" />;
   if (module === "messages") return <MessagesWorkspace currentUserId={session.user.id} />;
   if (module === "reports") {
     return (

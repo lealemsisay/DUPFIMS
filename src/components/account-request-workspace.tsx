@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -143,10 +143,23 @@ function requestStatus(status: RequestRecord["status"]) {
   return status.replaceAll("_", " ");
 }
 
+function approverLabelForRole(roleName?: string) {
+  if (!roleName) return "the designated approving authority";
+  if (
+    roleName === "University Vice President" ||
+    roleName === "Peace Forum President" ||
+    roleName === "President's Office Chairman" ||
+    roleName === "President's Office Staff"
+  ) {
+    return "the University President";
+  }
+  return "the President's Office";
+}
+
 function accountStatusSummary(request: RequestRecord) {
   const accountStatus = request.approvedUser?.status;
   if (request.status === "PENDING_APPROVAL") {
-    return "Pending University President authorization - cannot sign in until approved.";
+    return `Pending ${approverLabelForRole(request.role.name)} authorization — cannot sign in until approved.`;
   }
   if (request.status === "RETURNED_FOR_CORRECTION") {
     return `${request.decisionReason ?? "Returned for correction."} (Account remains pending authorization.)`;
@@ -299,10 +312,11 @@ export function AccountRequestWorkspace() {
         },
       );
       setFormOpen(false);
+      const approverLabel = approverLabelForRole(selectedRole?.name);
       setNotice(
         editingRequest
-          ? "The corrected account request was resubmitted for University President authorization."
-          : "Account request submitted. The account remains pending until authorized by the University President.",
+          ? `The corrected account request was resubmitted for ${approverLabel} authorization.`
+          : `Account request submitted. The account remains pending until authorized by ${approverLabel}.`,
       );
       await load();
     } catch (cause) {
@@ -318,8 +332,8 @@ export function AccountRequestWorkspace() {
         <div>
           <h1 id="account-requests-title">Account Requests</h1>
           <p>
-            Submit pending account requests for University President
-            authorization and track decisions.
+            Submit pending Peace Forum and leadership account requests to their
+            designated approving authority and track decisions.
           </p>
         </div>
         <button className="user-primary-button" type="button" onClick={startCreate}>
@@ -510,7 +524,8 @@ export function AccountRequestWorkspace() {
             </header>
             <form className="user-form" onSubmit={submit}>
               <p className="user-dialog-copy">
-                Pending accounts cannot sign in or receive roles until authorized by the University President.
+                Pending accounts cannot sign in or receive roles until authorized by{" "}
+                {approverLabelForRole(selectedRole?.name)}.
               </p>
               <div className="user-form-grid">
                 <label>Full name<input required minLength={2} maxLength={160} value={form.fullName} onChange={(event) => setField("fullName", event.target.value)} autoComplete="name" /></label>

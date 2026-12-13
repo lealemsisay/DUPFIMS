@@ -224,12 +224,6 @@ export function createMessageRouter(middleware: MessageMiddleware) {
           title: "New message",
           message: `${sender.fullName}: ${input.subject}`,
         });
-        await enqueueNotification(tx, {
-          dedupeKey: `message:${message.id}:sent`,
-          recipientId: me,
-          title: "Message sent",
-          message: `Your message "${input.subject}" was sent.`,
-        });
         return message;
       });
       await processNotificationOutbox();

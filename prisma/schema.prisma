@@ -149,6 +149,9 @@ model User {
   createdCustomFields             RegistrationCustomField[]        @relation("CustomFieldCreatedBy")
   customFieldAnswers              CustomFieldAnswer[]
   informationHistory              InformationHistory[]             @relation("InformationHistoryActor")
+  approvedInformation             InformationSubmission[]          @relation("SubmissionApprover")
+  forwardedInformation            InformationSubmission[]          @relation("SubmissionForwarder")
+  presidentApprovedInformation    InformationSubmission[]          @relation("SubmissionPresidentApprover")
 }
 
 model UniversityVicePresidentPosition {
@@ -535,22 +538,35 @@ model CaseResolver {
 }
 
 model InformationSubmission {
-  id          String               @id @default(cuid())
-  title       String
-  content     String
-  category    String               @default("General")
-  priority    InformationPriority  @default(NORMAL)
-  status      InformationStatus    @default(PENDING)
-  campusId    String
-  createdById String
-  createdAt   DateTime             @default(now())
-  updatedAt   DateTime             @updatedAt
-  campus      Campus               @relation(fields: [campusId], references: [id], onDelete: Restrict)
-  createdBy   User                 @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  history     InformationHistory[]
+  id                     String               @id @default(cuid())
+  title                  String
+  content                String
+  category               String               @default("General")
+  priority               InformationPriority  @default(NORMAL)
+  status                 InformationStatus    @default(PENDING)
+  campusId               String
+  createdById            String
+  approvedById           String?
+  approvedAt             DateTime?
+  forwardedToLeadership  Boolean              @default(false)
+  forwardedAt            DateTime?
+  forwardedById          String?
+  forwardNote            String?
+  presidentApprovedAt    DateTime?
+  presidentApprovedById  String?
+  presidentApprovalNote  String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  campus                 Campus               @relation(fields: [campusId], references: [id], onDelete: Restrict)
+  createdBy              User                 @relation("SubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy             User?                @relation("SubmissionApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  forwardedBy            User?                @relation("SubmissionForwarder", fields: [forwardedById], references: [id], onDelete: SetNull)
+  presidentApprovedBy    User?                @relation("SubmissionPresidentApprover", fields: [presidentApprovedById], references: [id], onDelete: SetNull)
+  history                InformationHistory[]
 
   @@index([campusId, status])
   @@index([createdById])
+  @@index([forwardedToLeadership, presidentApprovedAt])
 }
 
 model InformationHistory {

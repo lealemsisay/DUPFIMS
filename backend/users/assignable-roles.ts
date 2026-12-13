@@ -29,7 +29,6 @@ export const organizationalUnitRoleNames = [
 
 export const exclusiveRoleNames = [
   "Peace Forum President",
-  "Peace Forum Vice President",
   "Secretary",
   "President's Representative",
   "University President",
@@ -82,12 +81,64 @@ export const peaceForumExecutiveRequestRoleNames = [
 export const creatorTargetRoleNames = {
   "System Administrator": systemAdministratorProvisionableRoleNames,
   "Peace Forum President": peaceForumExecutiveRequestRoleNames,
-  Secretary: ["Peace Forum Vice President"] as const,
-  "President's Office Staff": ["Peace Forum Vice President"] as const,
-  "President's Office Chairman": peaceForumExecutiveRequestRoleNames,
 } as const;
 
 export type AccountCreatorRole = keyof typeof creatorTargetRoleNames;
+
+// Split approval authority:
+// - President's Office Chairman approves Peace Forum Vice President, Secretary,
+//   President's Representative, and all Peace Forum executive member accounts.
+// - University President approves University Vice President and university
+//   leadership accounts provisioned by System Administrator.
+export const presidentsOfficeApprovableRoleNames = [
+  ...peaceForumExecutiveRequestRoleNames,
+] as const;
+
+export const universityPresidentApprovableRoleNames = [
+  ...systemAdministratorProvisionableRoleNames,
+] as const;
+
+export const approverTargetRoleNames = {
+  "President's Office Chairman": presidentsOfficeApprovableRoleNames,
+  "University President": universityPresidentApprovableRoleNames,
+} as const;
+
+export type AccountApproverRole = keyof typeof approverTargetRoleNames;
+
+export function approverRoleNameForTargetRole(
+  roleName: string,
+): AccountApproverRole | null {
+  if (
+    (presidentsOfficeApprovableRoleNames as readonly string[]).includes(
+      roleName,
+    )
+  ) {
+    return "President's Office Chairman";
+  }
+  if (
+    (universityPresidentApprovableRoleNames as readonly string[]).includes(
+      roleName,
+    )
+  ) {
+    return "University President";
+  }
+  return null;
+}
+
+export function approvableTargetRoleNamesForActor(
+  roles: Array<{ name: string; permissions: string[] }>,
+) {
+  const allowed = new Set<string>();
+  for (const { name, permissions } of roles) {
+    if (!permissions.includes("users:approve")) continue;
+    const targets = approverTargetRoleNames[name as AccountApproverRole];
+    if (!targets) continue;
+    for (const target of targets) {
+      allowed.add(target);
+    }
+  }
+  return allowed;
+}
 
 export function allowedTargetRoleNamesForActor(
   roles: Array<{ name: string; permissions: string[] }>,
@@ -104,16 +155,30 @@ export function allowedTargetRoleNamesForActor(
   return allowed;
 }
 
-export const allAccountRoleNames = [
+export const nonAdminAccountRoleNames = [
   ...peaceForumAccountRoleNames,
   "University President",
   "University Vice President",
   "President's Office Chairman",
   "President's Office Staff",
+] as const;
+
+export const universityPresidentManagedRoleNames = [
+  ...peaceForumAccountRoleNames,
+  "University Vice President",
+  "President's Office Chairman",
+  "President's Office Staff",
+] as const;
+
+export const allAccountRoleNames = [
+  ...nonAdminAccountRoleNames,
   "System Administrator",
 ] as const;
 
-export type UserManagerRole = "System Administrator" | "Peace Forum President";
+export type UserManagerRole =
+  | "System Administrator"
+  | "Peace Forum President"
+  | "University President";
 export type UserDirectoryRole =
   | UserManagerRole
   | "Peace Forum Vice President"
@@ -122,17 +187,24 @@ export type UserDirectoryRole =
   | "University Vice President";
 
 export function managedRoleNamesFor(actorRole: UserManagerRole) {
-  return actorRole === "System Administrator"
-    ? systemAdministratorManagedRoleNames
-    : peaceForumPresidentManagedRoleNames;
+  if (actorRole === "System Administrator") {
+    return systemAdministratorManagedRoleNames;
+  }
+  if (actorRole === "University President") {
+    return universityPresidentManagedRoleNames;
+  }
+  return peaceForumPresidentManagedRoleNames;
 }
 
 export function visibleRoleNamesFor(actorRole: UserDirectoryRole) {
+  if (actorRole === "System Administrator") {
+    return allAccountRoleNames;
+  }
   if (
-    actorRole === "System Administrator" ||
+    actorRole === "University President" ||
     actorRole === "President's Office Chairman"
   ) {
-    return allAccountRoleNames;
+    return nonAdminAccountRoleNames;
   }
   return peaceForumAccountRoleNames;
 }

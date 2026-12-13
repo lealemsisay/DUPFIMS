@@ -1,4 +1,4 @@
-﻿import "./setup-env";
+import "./setup-env";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { prisma } from "../backend/prisma";

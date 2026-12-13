@@ -12,6 +12,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { ReadableErrorAlert } from "./readable-error-alert";
+import { ProfileImageLightbox } from "./profile-photo-image";
 import { apiError } from "@/lib/readable-errors";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -30,6 +31,11 @@ type Profile = {
   updatedAt: string;
   hasPhoto: boolean;
   photoUpdatedAt: string | null;
+  studentId?: string | null;
+  department?: string | null;
+  block?: string | null;
+  dormitory?: string | null;
+  room?: string | null;
   roles: Array<{
     name: string;
     description: string | null;
@@ -92,6 +98,7 @@ export function ProfileWorkspace() {
   const [saving, setSaving] = useState(false);
 
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -242,12 +249,28 @@ export function ProfileWorkspace() {
       <section className="profile-heading">
         <div className="profile-avatar-large">
           {photoUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element -- authenticated profile photo stream
-            <img src={photoUrl} alt={`${profile.fullName} profile photo`} />
+            <button
+              type="button"
+              className="profile-avatar-lightbox-button"
+              aria-label={`View larger profile picture for ${profile.fullName}`}
+              title="Click to view larger image"
+              onClick={() => setPhotoLightboxOpen(true)}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element -- authenticated profile photo stream */}
+              <img src={photoUrl} alt={`${profile.fullName} profile photo`} />
+            </button>
           ) : (
             <UserRound size={36} aria-hidden="true" />
           )}
         </div>
+        {photoLightboxOpen && photoUrl ? (
+          <ProfileImageLightbox
+            src={photoUrl}
+            alt={`${profile.fullName} profile photo`}
+            caption={profile.fullName}
+            onClose={() => setPhotoLightboxOpen(false)}
+          />
+        ) : null}
         <div className="profile-heading-body">
           <h1>{profile.fullName}</h1>
           <p>
@@ -416,6 +439,24 @@ export function ProfileWorkspace() {
                     <Building2 size={14} /> Unit
                   </dt>
                   <dd>{profile.organizationalUnits.map((unit) => unit.name).join(", ")}</dd>
+                </div>
+              ) : null}
+              {profile.department ? (
+                <div>
+                  <dt>Department</dt>
+                  <dd>{profile.department}</dd>
+                </div>
+              ) : null}
+              {profile.block ? (
+                <div>
+                  <dt>Block</dt>
+                  <dd>{profile.block}</dd>
+                </div>
+              ) : null}
+              {profile.dormitory ? (
+                <div>
+                  <dt>Dorm</dt>
+                  <dd>{profile.dormitory}</dd>
                 </div>
               ) : null}
             </dl>

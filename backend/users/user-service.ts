@@ -1,4 +1,4 @@
-﻿import { hashPassword } from "../../src/lib/password";
+import { hashPassword } from "../../src/lib/password";
 import { prisma } from "../prisma";
 import {
   changeUserRole,
@@ -211,13 +211,18 @@ export async function getManagementOptions(
       creatorTargetRoleNames[actorRole as AccountCreatorRole] ?? [],
     );
   }
+  const visibleRoles =
+    actorRole === "System Administrator"
+      ? roles
+      : roles.filter((role) => role.name !== "System Administrator");
   const options = {
-    roles: roles.map((role) => ({
+    roles: visibleRoles.map((role) => ({
       ...role,
       createAllowed: allowedTargetRoles.has(role.name),
       changeAllowed:
         managedRoleNames.has(role.name) &&
-        role.name !== "Peace Forum President",
+        role.name !== "Peace Forum President" &&
+        role.name !== "System Administrator",
     })),
     campuses,
     organizationalUnits,
@@ -307,6 +312,7 @@ export async function requireUserDirectoryRole(
     ({ name, permissions }) =>
       [
         "System Administrator",
+        "University President",
         "Peace Forum President",
         "Peace Forum Vice President",
         "Secretary",
@@ -610,7 +616,8 @@ export async function requireUserManagerRole(
   const role = roles.find(
     ({ name, permissions }) =>
       (name === "System Administrator" ||
-        name === "Peace Forum President") &&
+        name === "Peace Forum President" ||
+        name === "University President") &&
       permissions.includes("users:manage"),
   );
   if (!role) {

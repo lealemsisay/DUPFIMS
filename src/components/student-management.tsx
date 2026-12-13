@@ -8,13 +8,16 @@ import {
   RefreshCw,
   Search,
   Upload,
+  UserRound,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { InfiniteScrollSentinel } from "./infinite-scroll-sentinel";
+import { ProfilePhotoImage } from "./profile-photo-image";
 import { RowActionMenu } from "./row-action-menu";
 import { StudentForm } from "./student-form";
+import { EXECUTIVE_MEMBER_ROLES } from "@/lib/executive-roles";
 import type {
   ImportPreview,
   StudentListResponse,
@@ -42,9 +45,41 @@ type Filters = {
 
 type Position = { id: string; title: string; assignedUser: unknown };
 
+type MemberStudentRecord = {
+  id: string;
+  studentId: string;
+  department: string;
+  block: string | null;
+  dormitory: string | null;
+  room: string | null;
+  program?: string;
+  academicYear?: string;
+};
+
+type PeaceForumMember = {
+  id: string;
+  username: string;
+  fullName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  status?: string;
+  hasPhoto: boolean;
+  photoUpdatedAt: string | null;
+  studentId?: string | null;
+  department?: string | null;
+  block?: string | null;
+  dormitory?: string | null;
+  room?: string | null;
+  roles: Array<{ name: string; description?: string | null }>;
+  campuses: Array<{ id: string; name: string; code: string; isPrimary?: boolean }>;
+  organizationalUnits: Array<{ id: string; name: string }>;
+  position: { id: string; positionNumber: number; title: string; description: string | null } | null;
+  studentRecords?: MemberStudentRecord[];
+};
+
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
-  const data = (await response.json()) as T & { error?: string };
+  const response = await fetch(path, { credentials: "include", cache: "no-store", ...init });
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new Error(data.error ?? "The request could not be completed.");
   return data;
 }
@@ -58,6 +93,32 @@ async function fileToBase64(file: File) {
   return btoa(binary);
 }
 
+function memberRole(member: PeaceForumMember) {
+  return member.roles.map(({ name }) => name).join(", ") || "Peace Forum Member";
+}
+
+function memberCampus(member: PeaceForumMember) {
+  return member.campuses.map(({ name }) => name).join(", ") || "All Campuses";
+}
+
+function memberDepartment(member: PeaceForumMember) {
+  const studentDept = member.department ?? member.studentRecords?.[0]?.department;
+  const units = member.organizationalUnits.map(({ name }) => name).join(", ");
+  if (studentDept && units && studentDept !== units) return `${studentDept} · ${units}`;
+  return studentDept || units || "—";
+}
+
+function memberBlock(member: PeaceForumMember) {
+  return member.block ?? member.studentRecords?.[0]?.block ?? "—";
+}
+
+function memberDorm(member: PeaceForumMember) {
+  const dorm = member.dormitory ?? member.studentRecords?.[0]?.dormitory;
+  const room = member.room ?? member.studentRecords?.[0]?.room;
+  if (dorm && room) return `${dorm} (${room})`;
+  return dorm || room || "—";
+}
+
 /** Chunk size for safe incremental loading; every matching record is appended. */
 const CHUNK_SIZE = 10;
 
@@ -69,6 +130,20 @@ export function StudentManagement({
   canImport: boolean;
 }) {
   const router = useRouter();
+
+  // Approved Peace Forum Members directory state
+  const [members, setMembers] = useState<PeaceForumMember[]>([]);
+  const [memberCampuses, setMemberCampuses] = useState<Array<{ id: string; name: string; code: string }>>([]);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberCampusId, setMemberCampusId] = useState("");
+  const [memberRoleFilter, setMemberRoleFilter] = useState("");
+  const [membersLoading, setMembersLoading] = useState(true);
+  const [membersError, setMembersError] = useState<string>();
+  const [viewingMember, setViewingMember] = useState<PeaceForumMember | null>(null);
+  const [openingMemberId, setOpeningMemberId] = useState("");
+
+  // Student & housing records state
   const [options, setOptions] = useState<StudentOptions>({
     campuses: [],
     departments: [],
@@ -111,6 +186,59 @@ export function StudentManagement({
   const [preview, setPreview] = useState<ImportPreview>();
   const [importBusy, setImportBusy] = useState(false);
 
+  const visibleRoleOptions = useMemo(() => [...EXECUTIVE_MEMBER_ROLES], []);
+
+  const loadMembers = useCallback(async () => {
+    setMembersLoading(true);
+    setMembersError(undefined);
+    try {
+      const params = new URLSearchParams();
+      if (memberQuery.trim()) params.set("search", memberQuery.trim());
+      if (memberCampusId) params.set("campusId", memberCampusId);
+      if (memberRoleFilter) params.set("role", memberRoleFilter);
+      const result = await apiJson<{
+        members: PeaceForumMember[];
+        campuses?: Array<{ id: string; name: string; code: string }>;
+      }>(`/api/profile/peace-forum-members?${params.toString()}`);
+      setMembers(
+        (result.members ?? []).filter(
+          (member) => !member.roles.some((role) => role.name === "System Administrator"),
+        ),
+      );
+      if (result.campuses && result.campuses.length > 0) {
+        setMemberCampuses(result.campuses);
+      }
+    } catch (cause) {
+      setMembersError(
+        cause instanceof Error ? cause.message : "Unable to load Peace Forum members.",
+      );
+    } finally {
+      setMembersLoading(false);
+    }
+  }, [memberCampusId, memberQuery, memberRoleFilter]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadMembers(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadMembers]);
+
+  async function openMemberProfile(member: PeaceForumMember) {
+    setOpeningMemberId(member.id);
+    setMembersError(undefined);
+    try {
+      const result = await apiJson<{ profile: PeaceForumMember }>(
+        `/api/profile/${encodeURIComponent(member.id)}`,
+      );
+      setViewingMember(result.profile);
+    } catch (cause) {
+      setMembersError(
+        cause instanceof Error ? cause.message : "Unable to open member profile.",
+      );
+    } finally {
+      setOpeningMemberId("");
+    }
+  }
+
   const requestSeq = useRef(0);
   const load = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -143,7 +271,7 @@ export function StudentManagement({
       setHasMore(page < result.pageCount);
     } catch (cause) {
       if (seq === requestSeq.current) {
-        setError(cause instanceof Error ? cause.message : "Unable to load student records.");
+        setError(cause instanceof Error ? cause.message : "Unable to load member records.");
       }
     } finally {
       if (seq === requestSeq.current) { if (isReset) setLoading(false); else setLoadingMore(false); }
@@ -229,7 +357,7 @@ export function StudentManagement({
       link.click();
       URL.revokeObjectURL(url);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to export students.");
+      setError(cause instanceof Error ? cause.message : "Unable to export member records.");
     }
   }
 
@@ -283,25 +411,38 @@ export function StudentManagement({
       setImportOpen(false);
       setPreview(undefined);
       setNotice(
-        `${result.imported} student${result.imported === 1 ? "" : "s"} imported; ${result.accountsCreated} account${result.accountsCreated === 1 ? "" : "s"} created.`,
+        `${result.imported} member record${result.imported === 1 ? "" : "s"} imported; ${result.accountsCreated} account${result.accountsCreated === 1 ? "" : "s"} created.`,
       );
       void load();
+      void loadMembers();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to import students.");
+      setError(cause instanceof Error ? cause.message : "Unable to import records.");
     } finally {
       setImportBusy(false);
     }
   }
 
+  const campusFilterOptions = memberCampuses.length > 0 ? memberCampuses : options.campuses;
+
   return (
     <section className="module-page user-management" aria-labelledby="students-title">
       <div className="dashboard-welcome user-management-heading">
         <div>
-          <h1 id="students-title">Student Management</h1>
-          <p>Registered students in your authorized campuses</p>
+          <h1 id="students-title">Peace Forum Members</h1>
+          <p>
+            Approved Peace Forum members, leadership roles, housing details (block and dorm),
+            and registered campus student records.
+          </p>
         </div>
         <div className="user-management-heading-actions">
-          <button className="user-secondary-button" type="button" onClick={() => void load()}>
+          <button
+            className="user-secondary-button"
+            type="button"
+            onClick={() => {
+              void loadMembers();
+              void load();
+            }}
+          >
             <RefreshCw aria-hidden="true" size={14} /> Refresh
           </button>
           <button className="user-secondary-button" type="button" onClick={() => void exportStudents("csv")}>
@@ -324,16 +465,162 @@ export function StudentManagement({
                 setFormOpen(true);
               }}
             >
-              <Plus aria-hidden="true" size={14} /> Register student
+              <Plus aria-hidden="true" size={14} /> Register member
             </button>
           ) : null}
         </div>
       </div>
 
       {error ? <p className="user-alert is-error">{error}</p> : null}
+      {membersError ? <p className="user-alert is-error">{membersError}</p> : null}
       {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
-      <div className="user-list-card">
+      {/* Section 1: Approved Peace Forum Members */}
+      <section className="user-list-card pf-members-section" aria-label="Approved Peace Forum Members">
+        <header className="user-section-header">
+          <h2>Approved Peace Forum Members</h2>
+          <span>
+            {members.length} member{members.length === 1 ? "" : "s"}
+          </span>
+        </header>
+        <form
+          className="user-filters"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setMemberQuery(memberSearch);
+          }}
+        >
+          <div className="user-search">
+            <Search aria-hidden="true" size={14} />
+            <input
+              value={memberSearch}
+              onChange={(event) => setMemberSearch(event.target.value)}
+              placeholder="Search name, username, role, department, block, or dorm"
+              aria-label="Search Peace Forum members"
+            />
+          </div>
+          <select
+            aria-label="Filter members by campus"
+            value={memberCampusId}
+            onChange={(event) => setMemberCampusId(event.target.value)}
+          >
+            <option value="">All campuses</option>
+            {campusFilterOptions.map((campus) => (
+              <option key={campus.id} value={campus.id}>
+                {campus.name} ({campus.code})
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter members by role"
+            value={memberRoleFilter}
+            onChange={(event) => setMemberRoleFilter(event.target.value)}
+          >
+            <option value="">All Peace Forum roles</option>
+            {visibleRoleOptions.map((roleName) => (
+              <option key={roleName} value={roleName}>{roleName}</option>
+            ))}
+          </select>
+          <button type="submit" className="user-secondary-button">Search</button>
+        </form>
+
+        <div className="user-table-wrap">
+          <table className="user-table">
+            <thead>
+              <tr>
+                <th scope="col">Member</th>
+                <th scope="col">Role &amp; position</th>
+                <th scope="col">Campus</th>
+                <th scope="col">Department</th>
+                <th scope="col">Block</th>
+                <th scope="col">Dorm</th>
+                <th scope="col">Contact</th>
+                <th scope="col">Account status</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {membersLoading ? (
+                <tr><td className="user-table-message" colSpan={9}>Loading Peace Forum members…</td></tr>
+              ) : members.length === 0 ? (
+                <tr><td className="user-table-message" colSpan={9}>No approved Peace Forum members match these filters.</td></tr>
+              ) : (
+                members.map((member) => (
+                  <tr key={member.id}>
+                    <td>
+                      <div className="user-name-cell pf-member-avatar-cell">
+                        <span className="messaging-avatar">
+                          <ProfilePhotoImage
+                            userId={member.id}
+                            hasPhoto={member.hasPhoto}
+                            name={member.fullName}
+                            version={member.photoUpdatedAt}
+                            size={36}
+                            fallback={<UserRound size={18} />}
+                          />
+                        </span>
+                        <span>
+                          <strong>{member.fullName}</strong>
+                          <span className="user-table-secondary">@{member.username}</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      {memberRole(member)}
+                      {member.position ? (
+                        <span className="user-table-secondary">{member.position.title}</span>
+                      ) : null}
+                    </td>
+                    <td>{memberCampus(member)}</td>
+                    <td>{memberDepartment(member)}</td>
+                    <td>{memberBlock(member)}</td>
+                    <td>{memberDorm(member)}</td>
+                    <td>
+                      {member.email ? (
+                        <span>
+                          {member.email}
+                          {member.phoneNumber ? (
+                            <span className="user-table-secondary">{member.phoneNumber}</span>
+                          ) : null}
+                        </span>
+                      ) : (
+                        "Permission restricted"
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`user-status user-status-${(member.status ?? "ACTIVE").toLocaleLowerCase("en-US")}`}
+                      >
+                        {member.status ?? "ACTIVE"}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="user-secondary-button"
+                        disabled={openingMemberId === member.id}
+                        onClick={() => void openMemberProfile(member)}
+                      >
+                        {openingMemberId === member.id ? "Opening…" : "View profile"}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Section 2: Campus Student & Housing Records (Continuous Page) */}
+      <section className="user-list-card" aria-label="Registered student and housing records">
+        <header className="user-section-header">
+          <h2>Campus Student &amp; Housing Records</h2>
+          <span>
+            {data.total} record{data.total === 1 ? "" : "s"}
+          </span>
+        </header>
         <div className="user-filters">
           <form className="user-search" onSubmit={applySearch}>
             <Search aria-hidden="true" size={14} />
@@ -341,7 +628,7 @@ export function StudentManagement({
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="Search name, ID, department, or program"
-              aria-label="Search students"
+              aria-label="Search student records"
             />
           </form>
           <select
@@ -390,7 +677,7 @@ export function StudentManagement({
                 <th><button type="button" className="student-sort" onClick={() => toggleSort("fullName")}>Name {sortIcon("fullName")}</button></th>
                 <th><button type="button" className="student-sort" onClick={() => toggleSort("campus")}>Campus {sortIcon("campus")}</button></th>
                 <th><button type="button" className="student-sort" onClick={() => toggleSort("department")}>Department {sortIcon("department")}</button></th>
-                <th>Program</th>
+                <th>Block / Dorm</th>
                 <th><button type="button" className="student-sort" onClick={() => toggleSort("academicYear")}>Academic year {sortIcon("academicYear")}</button></th>
                 <th>Account</th>
                 <th>Actions</th>
@@ -398,17 +685,25 @@ export function StudentManagement({
             </thead>
             <tbody>
               {loading ? (
-                <tr><td className="user-table-message" colSpan={8}>Loading students…</td></tr>
+                <tr><td className="user-table-message" colSpan={8}>Loading member records…</td></tr>
               ) : data.students.length === 0 ? (
-                <tr><td className="user-table-message" colSpan={8}>No student records match these filters.</td></tr>
+                <tr><td className="user-table-message" colSpan={8}>No records match these filters.</td></tr>
               ) : (
                 data.students.map((student) => (
                   <tr key={student.id}>
                     <td><strong>{student.studentId}</strong><span className="user-table-secondary">{student.sex}</span></td>
-                    <td>{student.fullName}</td>
+                    <td>
+                      <strong>{student.fullName}</strong>
+                      <span className="user-table-secondary">{student.program}</span>
+                    </td>
                     <td>{student.campus.name}<span className="user-table-secondary">{student.campus.code}</span></td>
                     <td>{student.department}</td>
-                    <td>{student.program}</td>
+                    <td>
+                      {student.block ?? "—"}
+                      <span className="user-table-secondary">
+                        {[student.dormitory, student.room].filter(Boolean).join(" / ") || "—"}
+                      </span>
+                    </td>
                     <td>{student.academicYear}</td>
                     <td>{student.accountUsername ? `@${student.accountUsername}` : "Not provisioned"}</td>
                     <td>
@@ -445,13 +740,63 @@ export function StudentManagement({
           loadedCount={data.students.length}
           totalCount={data.total}
         />
-      </div>
+      </section>
+
+      {viewingMember ? (
+        <div className="user-dialog-backdrop" onMouseDown={() => setViewingMember(null)}>
+          <section
+            className="user-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pf-member-profile-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header className="user-dialog-header">
+              <h2 id="pf-member-profile-title">{viewingMember.fullName}</h2>
+              <button
+                type="button"
+                className="user-icon-button"
+                onClick={() => setViewingMember(null)}
+                aria-label="Close member profile"
+              >
+                ×
+              </button>
+            </header>
+            <div className="user-detail-content">
+              <div className="pf-member-modal-avatar">
+                <div className="profile-avatar-large">
+                  <ProfilePhotoImage
+                    userId={viewingMember.id}
+                    hasPhoto={viewingMember.hasPhoto}
+                    name={viewingMember.fullName}
+                    version={viewingMember.photoUpdatedAt}
+                    size={96}
+                    fallback={<UserRound size={36} />}
+                  />
+                </div>
+              </div>
+              <dl className="user-detail-grid">
+                <div><dt>Full name</dt><dd>{viewingMember.fullName}</dd></div>
+                <div><dt>Username</dt><dd>@{viewingMember.username}</dd></div>
+                <div><dt>Role and position</dt><dd>{memberRole(viewingMember)}{viewingMember.position ? ` · ${viewingMember.position.title}` : ""}</dd></div>
+                <div><dt>Campus</dt><dd>{memberCampus(viewingMember)}</dd></div>
+                <div><dt>Department</dt><dd>{memberDepartment(viewingMember)}</dd></div>
+                <div><dt>Block</dt><dd>{memberBlock(viewingMember)}</dd></div>
+                <div><dt>Dorm</dt><dd>{memberDorm(viewingMember)}</dd></div>
+                <div><dt>Institutional email</dt><dd>{viewingMember.email ?? "Permission restricted"}</dd></div>
+                <div><dt>Phone</dt><dd>{viewingMember.phoneNumber ?? "Permission restricted"}</dd></div>
+                <div><dt>Account status</dt><dd>{viewingMember.status ?? "ACTIVE"}</dd></div>
+              </dl>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       {formOpen ? (
         <div className="user-dialog-backdrop">
-          <div className="user-dialog" role="dialog" aria-modal="true" aria-label={editing ? "Edit student" : "Register student"}>
+          <div className="user-dialog" role="dialog" aria-modal="true" aria-label={editing ? "Edit member record" : "Register member"}>
             <div className="user-dialog-header">
-              <h2>{editing ? "Edit student record" : "Register student"}</h2>
+              <h2>{editing ? "Edit member record" : "Register member"}</h2>
               <button className="user-icon-button" type="button" onClick={() => setFormOpen(false)} aria-label="Close">×</button>
             </div>
             <StudentForm
@@ -462,6 +807,7 @@ export function StudentManagement({
                 setFormOpen(false);
                 setNotice(`${student.fullName} was saved.`);
                 void load();
+                void loadMembers();
               }}
             />
           </div>
@@ -470,9 +816,9 @@ export function StudentManagement({
 
       {importOpen ? (
         <div className="user-dialog-backdrop">
-          <div className="user-dialog" role="dialog" aria-modal="true" aria-label="Import students">
+          <div className="user-dialog" role="dialog" aria-modal="true" aria-label="Import members">
             <div className="user-dialog-header">
-              <h2>Import students</h2>
+              <h2>Import Peace Forum member records</h2>
               <button className="user-icon-button" type="button" onClick={() => setImportOpen(false)} aria-label="Close">×</button>
             </div>
             <div className="user-form">
@@ -527,7 +873,7 @@ export function StudentManagement({
                   onClick={() => void runImport()}
                   disabled={importBusy || !preview || preview.errors.length > 0 || preview.validCount === 0}
                 >
-                  {importBusy ? "Working..." : `Import ${preview?.validCount ?? 0} student(s)`}
+                  {importBusy ? "Working..." : `Import ${preview?.validCount ?? 0} record(s)`}
                 </button>
               </div>
               {preview ? (
