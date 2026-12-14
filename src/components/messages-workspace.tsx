@@ -2,14 +2,18 @@
 
 import {
   ArrowLeft,
+  Check,
   CheckCheck,
   CornerUpLeft,
+  Loader2,
+  Lock,
   MessageSquarePlus,
   Paperclip,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
+  User,
   UserPlus,
   Users,
   X,
@@ -17,7 +21,7 @@ import {
 import { ProfilePhotoImage } from "./profile-photo-image";
 import { ReadableErrorAlert } from "./readable-error-alert";
 import { apiError } from "@/lib/readable-errors";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 type Person = {
@@ -196,7 +200,20 @@ function readFileAsBase64(file: File): Promise<AttachmentDraft> {
   });
 }
 
-export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) {
+type CurrentChatUser = {
+  id: string;
+  fullName: string;
+  roles: string[];
+  hasPhoto?: boolean;
+};
+
+export function MessagesWorkspace({
+  currentUserId,
+  currentUser,
+}: {
+  currentUserId: string;
+  currentUser?: CurrentChatUser;
+}) {
   const [list, setList] = useState<ConversationList | null>(null);
   const [thread, setThread] = useState<ConversationThread | null>(null);
   const [loadingList, setLoadingList] = useState(true);
@@ -431,6 +448,17 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     return () => window.clearTimeout(timer);
   }, [search, loadConversations]);
 
+  useEffect(() => {
+    if (!composeOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !creating) {
+        setComposeOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [composeOpen, creating]);
+
   function openCompose() {
     setComposeOpen(true);
     setComposeError(undefined);
@@ -439,6 +467,14 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     setGroupMode(false);
     setRecipientSearch("");
     if (!recipients) void loadRecipients();
+  }
+
+  function switchComposeMode(nextGroupMode: boolean) {
+    setGroupMode(nextGroupMode);
+    setComposeError(undefined);
+    if (!nextGroupMode) {
+      setSelectedRecipients((current) => current.slice(0, 1));
+    }
   }
 
   async function createConversation(event: FormEvent<HTMLFormElement>) {
@@ -563,17 +599,45 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
     }
   }
 
-  const filteredRecipients = (recipients?.recipients ?? []).filter((recipient) => {
+  const availableRecipients = useMemo(
+    () => (recipients?.recipients ?? []).filter((recipient) => recipient.id !== currentUserId),
+    [recipients, currentUserId],
+  );
+
+  const filteredRecipients = useMemo(() => {
     const term = recipientSearch.trim().toLowerCase();
-    if (!term) return true;
-    return (
-      recipient.fullName.toLowerCase().includes(term) ||
-      recipient.username.toLowerCase().includes(term) ||
-      recipient.roles.some((role) => role.toLowerCase().includes(term))
+    if (!term) return availableRecipients;
+    return availableRecipients.filter(
+      (recipient) =>
+        recipient.fullName.toLowerCase().includes(term) ||
+        recipient.username.toLowerCase().includes(term) ||
+        recipient.roles.some((role) => role.toLowerCase().includes(term)),
     );
-  });
+  }, [availableRecipients, recipientSearch]);
+
+  const existingDirectRecipientIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const conversation of list?.conversations ?? []) {
+      if (conversation.type !== "DIRECT") continue;
+      for (const participant of conversation.participants) {
+        if (participant.userId !== currentUserId) ids.add(participant.userId);
+      }
+    }
+    return ids;
+  }, [list, currentUserId]);
+
+  const selectedRecipientObjects = useMemo(
+    () => availableRecipients.filter((recipient) => selectedRecipients.includes(recipient.id)),
+    [availableRecipients, selectedRecipients],
+  );
 
   function toggleRecipient(id: string) {
+    if (id === currentUserId) return;
+    setComposeError(undefined);
+    if (!groupMode) {
+      setSelectedRecipients((current) => (current[0] === id ? [] : [id]));
+      return;
+    }
     setSelectedRecipients((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
     );
@@ -1138,110 +1202,289 @@ export function MessagesWorkspace({ currentUserId }: { currentUserId: string }) 
       </div>
 
       {composeOpen ? (
-        <div className="user-dialog-backdrop">
-          <div className="user-dialog messaging-compose-dialog" role="dialog" aria-modal="true" aria-label="New conversation">
-            <div className="user-dialog-header">
-              <h2>New conversation</h2>
+        <div
+          className="user-dialog-backdrop"
+          onMouseDown={() => {
+            if (!creating) setComposeOpen(false);
+          }}
+        >
+          <div
+            className="user-dialog messaging-compose-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="messaging-compose-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header className="user-dialog-header messaging-compose-header">
+              <div>
+                <h2 id="messaging-compose-title">New conversation</h2>
+                <p className="messaging-compose-subtitle">
+                  Start a private 1-on-1 message or set up a named group discussion.
+                </p>
+              </div>
               <button
                 className="user-icon-button"
                 type="button"
                 onClick={() => setComposeOpen(false)}
-                aria-label="Close"
+                disabled={creating}
+                aria-label="Close new conversation dialog"
               >
-                ×
+                <X size={16} aria-hidden="true" />
               </button>
-            </div>
-            <form className="user-form" onSubmit={createConversation}>
-              <div className="messaging-compose-mode">
-                <button
-                  type="button"
-                  className={!groupMode ? "is-active" : undefined}
-                  onClick={() => setGroupMode(false)}
-                >
-                  Direct message
-                </button>
-                <button
-                  type="button"
-                  className={groupMode ? "is-active" : undefined}
-                  onClick={() => setGroupMode(true)}
-                >
-                  Group
-                </button>
-              </div>
-              {groupMode ? (
-                <label>
-                  Group name
-                  <input
-                    value={groupTitle}
-                    onChange={(event) => setGroupTitle(event.target.value)}
-                    maxLength={120}
-                    required
-                  />
-                </label>
-              ) : null}
-              <div className="messaging-recipient-search">
-                <Search size={14} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={recipientSearch}
-                  onChange={(event) => setRecipientSearch(event.target.value)}
-                  placeholder="Search recipients"
-                  aria-label="Search recipients"
-                />
-              </div>
-              {recipients && !recipients.canBroadcast && !recipients.requiresApproval ? (
-                <p className="user-field-hint">
-                  Your role may message Peace Forum executives only.
-                </p>
-              ) : null}
-              {recipients?.requiresApproval ? (
-                <p className="user-field-hint">
-                  Group broadcasts you start need Peace Forum President approval before delivery.
-                </p>
-              ) : null}
-              <div className="messaging-recipient-list">
-                {!recipients ? (
-                  <p className="messaging-empty">Loading recipients…</p>
-                ) : filteredRecipients.length === 0 ? (
-                  <p className="messaging-empty">No matching recipients.</p>
-                ) : (
-                  filteredRecipients.map((recipient) => (
-                    <label key={recipient.id} className="messaging-recipient">
+            </header>
+
+            <form className="messaging-compose-form" onSubmit={createConversation}>
+              <div className="messaging-compose-body">
+                {composeError ? (
+                  <div className="user-alert is-error messaging-compose-alert" role="alert">
+                    {composeError}
+                  </div>
+                ) : null}
+
+                <section className="messaging-compose-section" aria-label="Conversation type">
+                  <div className="messaging-compose-mode-grid" role="radiogroup" aria-label="Conversation mode">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!groupMode}
+                      className={`messaging-compose-mode-card${!groupMode ? " is-active" : ""}`}
+                      onClick={() => switchComposeMode(false)}
+                    >
+                      <span className="messaging-compose-mode-icon">
+                        <User size={16} aria-hidden="true" />
+                      </span>
+                      <span className="messaging-compose-mode-copy">
+                        <strong>Direct message</strong>
+                        <small>Private 1-on-1 chat with one person</small>
+                      </span>
+                      <span className="messaging-compose-mode-check" aria-hidden="true">
+                        {!groupMode ? <Check size={14} /> : null}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={groupMode}
+                      className={`messaging-compose-mode-card${groupMode ? " is-active" : ""}`}
+                      onClick={() => switchComposeMode(true)}
+                    >
+                      <span className="messaging-compose-mode-icon">
+                        <Users size={16} aria-hidden="true" />
+                      </span>
+                      <span className="messaging-compose-mode-copy">
+                        <strong>Group conversation</strong>
+                        <small>Discuss with two or more team members</small>
+                      </span>
+                      <span className="messaging-compose-mode-check" aria-hidden="true">
+                        {groupMode ? <Check size={14} /> : null}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+
+                {groupMode ? (
+                  <section className="messaging-compose-section">
+                    <label htmlFor="messaging-group-title-input" className="messaging-compose-label">
+                      Group name
+                    </label>
+                    <input
+                      id="messaging-group-title-input"
+                      className="messaging-compose-input"
+                      value={groupTitle}
+                      onChange={(event) => {
+                        setGroupTitle(event.target.value);
+                        if (composeError) setComposeError(undefined);
+                      }}
+                      placeholder="e.g., Campus Peace Committee"
+                      maxLength={120}
+                      required
+                    />
+                  </section>
+                ) : null}
+
+                <section className="messaging-compose-section" aria-label="Participants">
+                  <div className="messaging-compose-section-head">
+                    <span className="messaging-compose-label">
+                      {groupMode ? "Group members" : "Recipient"}
+                    </span>
+                    <span className="messaging-compose-count">
+                      {availableRecipients.length} available
+                    </span>
+                  </div>
+
+                  <div className="messaging-selected-strip" aria-label="Selected participants">
+                    <span className="messaging-selected-member is-locked" title="You are automatically included and cannot be removed">
+                      <Lock size={12} aria-hidden="true" />
+                      <span>You ({currentUser?.fullName ?? "Creator"}) · Auto-selected</span>
+                    </span>
+                    {selectedRecipientObjects.map((person) => (
+                      <span key={person.id} className="messaging-selected-member">
+                        <span>{person.fullName}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleRecipient(person.id)}
+                          aria-label={`Remove ${person.fullName}`}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="messaging-recipient-search-box">
+                    <Search size={14} className="messaging-recipient-search-icon" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={recipientSearch}
+                      onChange={(event) => setRecipientSearch(event.target.value)}
+                      placeholder="Search by name, username, or role…"
+                      aria-label="Search recipients"
+                    />
+                    {recipientSearch ? (
+                      <button
+                        type="button"
+                        className="messaging-recipient-search-clear"
+                        onClick={() => setRecipientSearch("")}
+                        aria-label="Clear recipient search"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {recipients && !recipients.canBroadcast && !recipients.requiresApproval ? (
+                    <p className="messaging-compose-note">
+                      Your role may message Peace Forum executives only.
+                    </p>
+                  ) : null}
+                  {recipients?.requiresApproval ? (
+                    <p className="messaging-compose-note">
+                      Group broadcasts you start need Peace Forum President approval before delivery.
+                    </p>
+                  ) : null}
+
+                  <div className="messaging-recipient-list">
+                    <label
+                      className="messaging-recipient is-self-disabled"
+                      title="Automatically included as the conversation creator"
+                    >
                       <input
                         type="checkbox"
-                        checked={selectedRecipients.includes(recipient.id)}
-                        onChange={() => toggleRecipient(recipient.id)}
+                        checked
+                        disabled
+                        aria-label="You (automatically selected and disabled)"
                       />
                       <span className="messaging-avatar" aria-hidden="true">
-                        <ProfilePhotoImage userId={recipient.id} hasPhoto={recipient.hasPhoto} name={recipient.fullName} size={32} fallback={initials(recipient.fullName)} />
+                        <ProfilePhotoImage
+                          userId={currentUser?.id ?? currentUserId}
+                          hasPhoto={currentUser?.hasPhoto}
+                          name={currentUser?.fullName ?? "You"}
+                          size={32}
+                          fallback={initials(currentUser?.fullName ?? "You")}
+                        />
                       </span>
-                      <span>
-                        <strong>{recipient.fullName}</strong>
+                      <span className="messaging-recipient-info">
+                        <strong>{currentUser?.fullName ?? "You"} (You)</strong>
                         <span className="user-table-secondary">
-                          {recipient.roles.join(", ")}
+                          {currentUser?.roles?.length
+                            ? `${currentUser.roles.join(", ")} · `
+                            : ""}
+                          Automatically selected
                         </span>
                       </span>
+                      <span className="messaging-recipient-meta">Included</span>
                     </label>
-                  ))
-                )}
+
+                    {!recipients ? (
+                      <p className="messaging-empty">Loading recipients…</p>
+                    ) : filteredRecipients.length === 0 ? (
+                      <p className="messaging-empty">No matching recipients.</p>
+                    ) : (
+                      filteredRecipients.map((recipient) => {
+                        const isSelected = selectedRecipients.includes(recipient.id);
+                        const hasExistingDirect =
+                          !groupMode && existingDirectRecipientIds.has(recipient.id);
+                        return (
+                          <label
+                            key={recipient.id}
+                            className={`messaging-recipient${isSelected ? " is-selected" : ""}`}
+                          >
+                            <input
+                              type={groupMode ? "checkbox" : "radio"}
+                              name={groupMode ? undefined : "direct-recipient"}
+                              checked={isSelected}
+                              onChange={() => toggleRecipient(recipient.id)}
+                            />
+                            <span className="messaging-avatar" aria-hidden="true">
+                              <ProfilePhotoImage
+                                userId={recipient.id}
+                                hasPhoto={recipient.hasPhoto}
+                                name={recipient.fullName}
+                                size={32}
+                                fallback={initials(recipient.fullName)}
+                              />
+                            </span>
+                            <span className="messaging-recipient-info">
+                              <strong>{recipient.fullName}</strong>
+                              <span className="user-table-secondary">
+                                @{recipient.username} · {recipient.roles.join(", ")}
+                              </span>
+                            </span>
+                            {hasExistingDirect ? (
+                              <span className="messaging-recipient-meta">Existing chat</span>
+                            ) : null}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
               </div>
-              {selectedRecipients.length > 0 ? (
-                <p className="user-field-hint">{selectedRecipients.length} selected</p>
-              ) : null}
-              {composeError ? <p className="user-alert is-error">{composeError}</p> : null}
-              <div className="user-dialog-actions">
-                <button
-                  className="user-secondary-button"
-                  type="button"
-                  onClick={() => setComposeOpen(false)}
-                  disabled={creating}
-                >
-                  Cancel
-                </button>
-                <button className="user-primary-button" type="submit" disabled={creating}>
-                  {creating ? "Starting…" : "Start conversation"}
-                </button>
-              </div>
+
+              <footer className="messaging-compose-footer">
+                <div className="messaging-compose-summary">
+                  {!groupMode
+                    ? selectedRecipientObjects[0]
+                      ? `Direct chat with ${selectedRecipientObjects[0].fullName}`
+                      : "Select 1 person to start a direct chat"
+                    : selectedRecipients.length < 2
+                      ? `Select at least ${2 - selectedRecipients.length} more member${2 - selectedRecipients.length === 1 ? "" : "s"}`
+                      : !groupTitle.trim()
+                        ? `Enter a group name (${selectedRecipients.length + 1} members incl. you)`
+                        : `Ready · "${groupTitle.trim()}" (${selectedRecipients.length + 1} members incl. you)`}
+                </div>
+                <div className="messaging-compose-actions">
+                  <button
+                    className="user-secondary-button"
+                    type="button"
+                    onClick={() => setComposeOpen(false)}
+                    disabled={creating}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="user-primary-button"
+                    type="submit"
+                    disabled={
+                      creating ||
+                      (!groupMode && selectedRecipients.length !== 1) ||
+                      (groupMode && (selectedRecipients.length < 2 || !groupTitle.trim()))
+                    }
+                  >
+                    {creating ? (
+                      <>
+                        <Loader2 size={14} className="case-export-spin" aria-hidden="true" />
+                        Starting…
+                      </>
+                    ) : groupMode ? (
+                      "Create group"
+                    ) : (
+                      "Start chat"
+                    )}
+                  </button>
+                </div>
+              </footer>
             </form>
           </div>
         </div>

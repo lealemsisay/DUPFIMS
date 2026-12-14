@@ -2,7 +2,9 @@
 
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
+  ChevronRight,
   Download,
   Plus,
   RefreshCw,
@@ -10,6 +12,7 @@ import {
   Upload,
   UserRound,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -122,12 +125,16 @@ function memberDorm(member: PeaceForumMember) {
 /** Chunk size for safe incremental loading; every matching record is appended. */
 const CHUNK_SIZE = 10;
 
+export type StudentManagementSection = "members" | "records";
+
 export function StudentManagement({
   canManage,
   canImport,
+  section = "members",
 }: {
   canManage: boolean;
   canImport: boolean;
+  section?: StudentManagementSection;
 }) {
   const router = useRouter();
 
@@ -426,12 +433,28 @@ export function StudentManagement({
 
   return (
     <section className="module-page user-management" aria-labelledby="students-title">
+      {section !== "members" ? (
+        <nav className="nested-breadcrumb" aria-label="Breadcrumb">
+          <Link className="nested-breadcrumb-link" href="/dashboard/students">
+            <ArrowLeft size={14} aria-hidden="true" />
+            Peace Forum Members · Approved Members
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span className="nested-breadcrumb-current">Campus Student &amp; Housing Records</span>
+        </nav>
+      ) : null}
+
       <div className="dashboard-welcome user-management-heading">
         <div>
-          <h1 id="students-title">Peace Forum Members</h1>
+          <h1 id="students-title">
+            {section === "records"
+              ? "Campus Student & Housing Records"
+              : "Peace Forum Members"}
+          </h1>
           <p>
-            Approved Peace Forum members, leadership roles, housing details (block and dorm),
-            and registered campus student records.
+            {section === "records"
+              ? "Registered campus student profiles, departments, block/dorm housing assignments, and linked accounts."
+              : "Approved Peace Forum members, leadership roles, and housing details (block and dorm)."}
           </p>
         </div>
         <div className="user-management-heading-actions">
@@ -471,11 +494,43 @@ export function StudentManagement({
         </div>
       </div>
 
+      <nav className="nested-page-nav" aria-label="Peace Forum member pages">
+        <Link
+          href="/dashboard/students"
+          className={`nested-page-card${section === "members" ? " is-active" : ""}`}
+          aria-current={section === "members" ? "page" : undefined}
+        >
+          <span className="nested-page-card-copy">
+            <span className="nested-page-card-title">Approved Peace Forum Members</span>
+            <span className="nested-page-card-subtitle">Active leadership &amp; executive members</span>
+          </span>
+          <span className="nested-page-card-meta">
+            <span className="nested-page-count">{members.length}</span>
+            <ChevronRight size={15} aria-hidden="true" />
+          </span>
+        </Link>
+        <Link
+          href="/dashboard/students/records"
+          className={`nested-page-card${section === "records" ? " is-active" : ""}`}
+          aria-current={section === "records" ? "page" : undefined}
+        >
+          <span className="nested-page-card-copy">
+            <span className="nested-page-card-title">Campus Student &amp; Housing Records</span>
+            <span className="nested-page-card-subtitle">Registered student &amp; dorm directory</span>
+          </span>
+          <span className="nested-page-card-meta">
+            <span className="nested-page-count">{data.total}</span>
+            <ChevronRight size={15} aria-hidden="true" />
+          </span>
+        </Link>
+      </nav>
+
       {error ? <p className="user-alert is-error">{error}</p> : null}
       {membersError ? <p className="user-alert is-error">{membersError}</p> : null}
       {notice ? <p className="user-alert is-success">{notice}</p> : null}
 
       {/* Section 1: Approved Peace Forum Members */}
+      {section === "members" ? (
       <section className="user-list-card pf-members-section" aria-label="Approved Peace Forum Members">
         <header className="user-section-header">
           <h2>Approved Peace Forum Members</h2>
@@ -612,8 +667,10 @@ export function StudentManagement({
           </table>
         </div>
       </section>
+      ) : null}
 
-      {/* Section 2: Campus Student & Housing Records (Continuous Page) */}
+      {/* Section 2: Campus Student & Housing Records */}
+      {section === "records" ? (
       <section className="user-list-card" aria-label="Registered student and housing records">
         <header className="user-section-header">
           <h2>Campus Student &amp; Housing Records</h2>
@@ -741,6 +798,7 @@ export function StudentManagement({
           totalCount={data.total}
         />
       </section>
+      ) : null}
 
       {viewingMember ? (
         <div className="user-dialog-backdrop" onMouseDown={() => setViewingMember(null)}>

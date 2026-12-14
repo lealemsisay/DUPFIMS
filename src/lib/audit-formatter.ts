@@ -109,6 +109,8 @@ const ACTION_CATEGORIES: Record<string, string> = {
   CONVERSATION_CREATED: "Messaging",
   DIRECT_CONVERSATION_CREATED: "Messaging",
   CONVERSATION_PARTICIPANTS_ADDED: "Messaging",
+  DISCIPLINARY_CASE_EXPORTED: "Disciplinary Cases",
+  DISCIPLINARY_CASES_EXPORTED: "Disciplinary Cases",
 };
 
 const ACTION_TITLES: Record<string, string> = {
@@ -166,6 +168,8 @@ const ACTION_TITLES: Record<string, string> = {
   CONVERSATION_CREATED: "Group conversation created",
   DIRECT_CONVERSATION_CREATED: "Direct conversation started",
   CONVERSATION_PARTICIPANTS_ADDED: "Participants added to group conversation",
+  DISCIPLINARY_CASE_EXPORTED: "Disciplinary case exported",
+  DISCIPLINARY_CASES_EXPORTED: "Disciplinary cases exported",
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -452,6 +456,18 @@ export function formatAuditEntry(
       const format = readString(detail, "format");
       const rowCount = readString(detail, "rowCount");
       summary = `Exported ${rowCount ?? "authorized"} user account record${rowCount === "1" ? "" : "s"}${format ? ` as ${format.toUpperCase()}` : ""}.`;
+      break;
+    }
+    case "DISCIPLINARY_CASE_EXPORTED":
+    case "DISCIPLINARY_CASES_EXPORTED": {
+      const format = readString(detail, "format");
+      const caseNumber = readString(detail, "caseNumber");
+      const count = readString(detail, "count");
+      if (caseNumber) {
+        summary = `Exported disciplinary case ${caseNumber}${format ? ` as ${format.toUpperCase()}` : ""}.`;
+      } else {
+        summary = `Exported ${count ?? "matching"} disciplinary case${count === "1" ? "" : "s"}${format ? ` as ${format.toUpperCase()}` : ""}.`;
+      }
       break;
     }
     case "PROFILE_UPDATED": {

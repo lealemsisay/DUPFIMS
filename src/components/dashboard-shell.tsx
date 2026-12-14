@@ -284,6 +284,13 @@ export function DashboardShell({
       }
     }
     void loadUnreadCount();
+    const onNotificationsUpdated = () => {
+      void loadUnreadCount();
+    };
+    window.addEventListener("dupfims:notifications-updated", onNotificationsUpdated);
+    return () => {
+      window.removeEventListener("dupfims:notifications-updated", onNotificationsUpdated);
+    };
   }, [pathname]);
 
   const loadMessageSummary = useCallback(async () => {
@@ -566,6 +573,38 @@ export function DashboardShell({
               const showDivider =
                 index > 0 && visibleNavigation[index - 1].group !== group;
 
+              const nestedItems: Array<{ label: string; href: string }> =
+                href === "/dashboard/users" && permissions.includes("users:manage")
+                  ? roles.includes("Peace Forum President")
+                    ? [
+                        { label: "Authorized Accounts", href: "/dashboard/users" },
+                        { label: "Approved Accounts", href: "/dashboard/users/approved-accounts" },
+                        { label: "Pending Requests", href: "/dashboard/users/pending-requests" },
+                        { label: "Rejected Requests", href: "/dashboard/users/rejected-requests" },
+                      ]
+                    : roles.includes("System Administrator")
+                      ? [
+                          { label: "Authorized Accounts", href: "/dashboard/users" },
+                          { label: "VP Positions", href: "/dashboard/users/positions" },
+                        ]
+                      : []
+                  : href === "/dashboard/account-requests" && permissions.includes("users:read")
+                    ? [
+                        { label: "My Requests", href: "/dashboard/account-requests" },
+                        { label: "Approved Directory", href: "/dashboard/account-requests/approved-directory" },
+                      ]
+                    : href === "/dashboard/account-approvals"
+                      ? [
+                          { label: "Pending Requests", href: "/dashboard/account-approvals" },
+                          { label: "Approval History", href: "/dashboard/account-approvals/history" },
+                        ]
+                      : href === "/dashboard/students"
+                        ? [
+                            { label: "Approved Members", href: "/dashboard/students" },
+                            { label: "Student & Housing Records", href: "/dashboard/students/records" },
+                          ]
+                        : [];
+
               if (href === "/dashboard/messages") {
                 return (
                   <div className="dashboard-nav-entry sidebar-messages-entry" key={label}>
@@ -641,6 +680,25 @@ export function DashboardShell({
                     />
                     {sidebarCollapsed ? null : <span>{displayLabel}</span>}
                   </Link>
+                  {!sidebarCollapsed && isActive && nestedItems.length > 0 ? (
+                    <div className="sidebar-subnav" aria-label={`${displayLabel} nested pages`}>
+                      {nestedItems.map((sub) => {
+                        const subActive = pathname === sub.href;
+                        return (
+                          <Link
+                            key={sub.href}
+                            href={sub.href}
+                            scroll={false}
+                            className={`sidebar-subnav-link${subActive ? " is-active" : ""}`}
+                            aria-current={subActive ? "page" : undefined}
+                            onClick={() => setMobileMenuOpen(false)}
+                          >
+                            <span>{sub.label}</span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

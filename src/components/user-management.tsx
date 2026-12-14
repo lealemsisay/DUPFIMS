@@ -2,8 +2,10 @@
 
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
+  ChevronRight,
   Download,
   Plus,
   RefreshCw,
@@ -80,6 +82,12 @@ type UserManagerRole =
   | "System Administrator"
   | "Peace Forum President"
   | "University President";
+export type UserManagementSection =
+  | "authorized"
+  | "approved-accounts"
+  | "pending-requests"
+  | "rejected-requests"
+  | "positions";
 type AuditEntry = {
   id: string;
   action: string;
@@ -321,8 +329,10 @@ function Dialog({
 
 export function UserManagement({
   managerRole,
+  section = "authorized",
 }: {
   managerRole: UserManagerRole;
+  section?: UserManagementSection;
 }) {
   const systemAdministrator = managerRole === "System Administrator";
   const universityPresident = managerRole === "University President";
@@ -1498,51 +1508,133 @@ export function UserManagement({
     (user) => user.status === "ACTIVE" && roleName(user) !== "Peace Forum President",
   );
 
+  const nestedLinks =
+    managerRole === "Peace Forum President"
+      ? [
+          {
+            key: "authorized" as const,
+            href: "/dashboard/users",
+            title: "Authorized Accounts",
+            subtitle: "Active & managed user accounts",
+            count: totalUsers || visibleUsers.length,
+          },
+          {
+            key: "approved-accounts" as const,
+            href: "/dashboard/users/approved-accounts",
+            title: "Approved Accounts",
+            subtitle: "Approved leadership & forum requests",
+            count: approvedRequests.length,
+          },
+          {
+            key: "pending-requests" as const,
+            href: "/dashboard/users/pending-requests",
+            title: "Pending Account Requests",
+            subtitle: "Requests awaiting authorization",
+            count: pendingRequests.length,
+          },
+          {
+            key: "rejected-requests" as const,
+            href: "/dashboard/users/rejected-requests",
+            title: "Rejected Account Requests",
+            subtitle: "Declined account requests",
+            count: rejectedRequests.length,
+          },
+        ]
+      : systemAdministrator
+        ? [
+            {
+              key: "authorized" as const,
+              href: "/dashboard/users",
+              title: "Authorized Accounts",
+              subtitle: "Institutional & leadership accounts",
+              count: totalUsers || visibleUsers.length,
+            },
+            {
+              key: "positions" as const,
+              href: "/dashboard/users/positions",
+              title: "University Vice President Positions",
+              subtitle: "Position assignments & succession",
+              count: options?.positions?.length ?? 0,
+            },
+          ]
+        : [];
+
+  const activeNestedMeta = nestedLinks.find((item) => item.key === section);
+
   return (
     <section className="user-management" aria-labelledby="users-title">
+      {section !== "authorized" ? (
+        <nav className="nested-breadcrumb" aria-label="Breadcrumb">
+          <Link className="nested-breadcrumb-link" href="/dashboard/users">
+            <ArrowLeft size={14} aria-hidden="true" />
+            User Management · Authorized Accounts
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span className="nested-breadcrumb-current">
+            {activeNestedMeta?.title ?? "Details"}
+          </span>
+        </nav>
+      ) : null}
+
       <div className="dashboard-welcome user-management-heading">
         <div>
           <h1 id="users-title">
-            {managerRole === "Peace Forum President"
-              ? "Peace Forum Executive Accounts"
-              : "User Management"}
+            {section !== "authorized" && activeNestedMeta
+              ? activeNestedMeta.title
+              : managerRole === "Peace Forum President"
+                ? "Peace Forum Executive Accounts"
+                : "User Management"}
           </h1>
           <p>
-            {managerRole === "Peace Forum President"
-              ? "Manage authorized Peace Forum representative and organizational-unit accounts."
-              : universityPresident
-                ? "View authorized institutional and Peace Forum accounts, filter profiles, and perform permitted governance actions."
-                : "Manage institutional leadership accounts and University Vice President positions."}
+            {section !== "authorized" && activeNestedMeta
+              ? activeNestedMeta.subtitle
+              : managerRole === "Peace Forum President"
+                ? "Manage authorized Peace Forum representative and organizational-unit accounts."
+                : universityPresident
+                  ? "View authorized institutional and Peace Forum accounts, filter profiles, and perform permitted governance actions."
+                  : "Manage institutional leadership accounts and University Vice President positions."}
           </p>
         </div>
         <div className="user-management-heading-actions">
-          <button
-            type="button"
-            className="user-secondary-button"
-            disabled={exporting}
-            onClick={() => void exportAccounts("csv")}
-            title="Download filtered accounts as CSV"
-          >
-            <Download size={14} aria-hidden="true" /> CSV
-          </button>
-          <button
-            type="button"
-            className="user-secondary-button"
-            disabled={exporting}
-            onClick={() => void exportAccounts("xlsx")}
-            title="Download filtered accounts as Excel"
-          >
-            <Download size={14} aria-hidden="true" /> Excel
-          </button>
-          <button
-            type="button"
-            className="user-secondary-button"
-            disabled={exporting}
-            onClick={() => void exportAccounts("pdf")}
-            title="Download filtered accounts as PDF"
-          >
-            <Download size={14} aria-hidden="true" /> PDF
-          </button>
+          {section === "authorized" ? (
+            <>
+              <button
+                type="button"
+                className="user-secondary-button"
+                disabled={exporting}
+                onClick={() => void exportAccounts("csv")}
+                title="Download filtered accounts as CSV"
+              >
+                <Download size={14} aria-hidden="true" /> CSV
+              </button>
+              <button
+                type="button"
+                className="user-secondary-button"
+                disabled={exporting}
+                onClick={() => void exportAccounts("xlsx")}
+                title="Download filtered accounts as Excel"
+              >
+                <Download size={14} aria-hidden="true" /> Excel
+              </button>
+              <button
+                type="button"
+                className="user-secondary-button"
+                disabled={exporting}
+                onClick={() => void exportAccounts("pdf")}
+                title="Download filtered accounts as PDF"
+              >
+                <Download size={14} aria-hidden="true" /> PDF
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="user-secondary-button"
+              onClick={() => void refreshData()}
+            >
+              <RefreshCw size={14} aria-hidden="true" /> Refresh
+            </button>
+          )}
           {managerRole === "Peace Forum President" ? (
             <Link className="user-primary-button" href="/dashboard/account-requests">
               <UserPlus size={16} aria-hidden="true" />
@@ -1566,84 +1658,130 @@ export function UserManagement({
         </div>
       </div>
 
+      {nestedLinks.length > 0 ? (
+        <nav className="nested-page-nav" aria-label="User management pages">
+          {nestedLinks.map((item) => {
+            const isCurrent = item.key === section;
+            return (
+              <Link
+                key={item.key}
+                href={item.href}
+                className={`nested-page-card${isCurrent ? " is-active" : ""}`}
+                aria-current={isCurrent ? "page" : undefined}
+              >
+                <span className="nested-page-card-copy">
+                  <span className="nested-page-card-title">{item.title}</span>
+                  <span className="nested-page-card-subtitle">{item.subtitle}</span>
+                </span>
+                <span className="nested-page-card-meta">
+                  <span className="nested-page-count">{item.count}</span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
+      ) : null}
+
       {error && !panel && !positionPanel && !createOpen ? <ReadableErrorAlert message={error} /> : null}
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
-      <section className="user-list-card" aria-label="Account filters">
-        <div className="user-filters">
-          <label className="user-search">
-            <Search size={16} aria-hidden="true" />
-            <input
-              value={search}
+      {section === "authorized" ? (
+        <section className="user-list-card" aria-label="Account filters">
+          <div className="user-filters">
+            <label className="user-search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search name, username, or email"
+                aria-label="Search users"
+              />
+            </label>
+            <select
+              aria-label="Filter by role"
+              value={roleFilter}
               onChange={(event) => {
-                setSearch(event.target.value);
+                setRoleFilter(event.target.value);
                 setPage(1);
               }}
-              placeholder="Search name, username, or email"
-              aria-label="Search users"
-            />
-          </label>
-          <select
-            aria-label="Filter by role"
-            value={roleFilter}
-            onChange={(event) => {
-              setRoleFilter(event.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All roles</option>
-            {options?.roles.map((role) => (
-              <option value={role.id} key={role.id}>{role.name}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by campus"
-            value={campusFilter}
-            onChange={(event) => {
-              setCampusFilter(event.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All campuses</option>
-            {options?.campuses.map((campus) => (
-              <option value={campus.id} key={campus.id}>{campus.name}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by account status"
-            value={statusFilter}
-            onChange={(event) => {
-              setStatusFilter(event.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All statuses</option>
-            <option value="ACTIVE">Active</option>
-            <option value="INACTIVE">Deactivated</option>
-            <option value="SUSPENDED">Suspended</option>
-            <option value="LOCKED">Locked</option>
-            <option value="ARCHIVED">Archived</option>
-          </select>
-          <button
-            type="button"
-            className="user-icon-button user-refresh-button"
-            onClick={() => void refreshData()}
-            aria-label="Refresh user list"
-          >
-            <RefreshCw size={16} />
-          </button>
-        </div>
-      </section>
+            >
+              <option value="">All roles</option>
+              {options?.roles.map((role) => (
+                <option value={role.id} key={role.id}>{role.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by campus"
+              value={campusFilter}
+              onChange={(event) => {
+                setCampusFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All campuses</option>
+              {options?.campuses.map((campus) => (
+                <option value={campus.id} key={campus.id}>{campus.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by account status"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="INACTIVE">Deactivated</option>
+              <option value="SUSPENDED">Suspended</option>
+              <option value="LOCKED">Locked</option>
+              <option value="ARCHIVED">Archived</option>
+            </select>
+            <button
+              type="button"
+              className="user-icon-button user-refresh-button"
+              onClick={() => void refreshData()}
+              aria-label="Refresh user list"
+            >
+              <RefreshCw size={16} />
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       <div className="user-sections">
-        {managerRole === "Peace Forum President"
+        {section === "authorized" ? renderUnifiedAccountsTable() : null}
+
+        {section === "pending-requests" && managerRole === "Peace Forum President"
           ? renderRequestSection(
               "pending-account-requests",
               "Pending Account Requests",
               pendingRequests,
             )
           : null}
-        {systemAdministrator ? (
+
+        {section === "approved-accounts" && managerRole === "Peace Forum President"
+          ? renderRequestSection(
+              "approved-accounts",
+              "Approved Accounts",
+              approvedRequests,
+            )
+          : null}
+
+        {section === "rejected-requests" && managerRole === "Peace Forum President"
+          ? renderRequestSection(
+              "rejected-account-requests",
+              "Rejected Account Requests",
+              rejectedRequests,
+            )
+          : null}
+
+        {section === "positions" && systemAdministrator ? (
           <section className="user-list-card" aria-label="University Vice President positions">
             <header className="user-section-header">
               <h2>University Vice President Positions</h2>
@@ -1765,30 +1903,17 @@ export function UserManagement({
             </div>
           </section>
         ) : null}
-        {renderUnifiedAccountsTable()}
-        {managerRole === "Peace Forum President" ? (
-          <>
-            {renderRequestSection(
-              "approved-accounts",
-              "Approved Accounts",
-              approvedRequests,
-            )}
-            {renderRequestSection(
-              "rejected-account-requests",
-              "Rejected Account Requests",
-              rejectedRequests,
-            )}
-          </>
-        ) : null}
       </div>
 
-      <InfiniteScrollSentinel
-        hasMore={hasMore}
-        loading={loadingMore}
-        onLoadMore={loadMoreUsers}
-        loadedCount={visibleUsers.length}
-        totalCount={totalUsers || visibleUsers.length}
-      />
+      {section === "authorized" ? (
+        <InfiniteScrollSentinel
+          hasMore={hasMore}
+          loading={loadingMore}
+          onLoadMore={loadMoreUsers}
+          loadedCount={visibleUsers.length}
+          totalCount={totalUsers || visibleUsers.length}
+        />
+      ) : null}
 
       {createOpen ? (
         <Dialog

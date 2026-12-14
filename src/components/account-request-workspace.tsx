@@ -1,6 +1,7 @@
 "use client";
 
-import { Plus, RefreshCw, UserPlus } from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus, RefreshCw, UserPlus } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { PasswordInput } from "./password-input";
@@ -180,7 +181,13 @@ function generatePassword() {
   return Array.from(random, (value) => alphabet[value % alphabet.length]).join("");
 }
 
-export function AccountRequestWorkspace() {
+export type AccountRequestSection = "requests" | "approved-directory";
+
+export function AccountRequestWorkspace({
+  section = "requests",
+}: {
+  section?: AccountRequestSection;
+}) {
   const [options, setOptions] = useState<AccountRequestOptions>();
   const [requests, setRequests] = useState<RequestRecord[]>([]);
   const [users, setUsers] = useState<DirectoryUser[]>([]);
@@ -328,133 +335,152 @@ export function AccountRequestWorkspace() {
 
   return (
     <section className="user-management" aria-labelledby="account-requests-title">
+      {section !== "requests" ? (
+        <nav className="nested-breadcrumb" aria-label="Breadcrumb">
+          <Link className="nested-breadcrumb-link" href="/dashboard/account-requests">
+            <ArrowLeft size={14} aria-hidden="true" />
+            Account Requests · My Requests
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span className="nested-breadcrumb-current">Approved Account Directory</span>
+        </nav>
+      ) : null}
+
       <div className="dashboard-welcome user-management-heading">
         <div>
-          <h1 id="account-requests-title">Account Requests</h1>
+          <h1 id="account-requests-title">
+            {section === "approved-directory"
+              ? "Approved Account Directory"
+              : "Account Requests"}
+          </h1>
           <p>
-            Submit pending Peace Forum and leadership account requests to their
-            designated approving authority and track decisions.
+            {section === "approved-directory"
+              ? "Approved accounts within your authorized request scope."
+              : "Submit pending Peace Forum and leadership account requests to their designated approving authority and track decisions."}
           </p>
         </div>
-        <button className="user-primary-button" type="button" onClick={startCreate}>
-          <UserPlus size={16} aria-hidden="true" />
-          Submit account request
-        </button>
+        <div className="user-management-heading-actions">
+          <button
+            type="button"
+            className="user-icon-button"
+            onClick={() => void load()}
+            aria-label="Refresh account data"
+          >
+            <RefreshCw size={16} />
+          </button>
+          <button className="user-primary-button" type="button" onClick={startCreate}>
+            <UserPlus size={16} aria-hidden="true" />
+            Submit account request
+          </button>
+        </div>
       </div>
+
+      {directoryVisible ? (
+        <nav className="nested-page-nav" aria-label="Account request pages">
+          <Link
+            href="/dashboard/account-requests"
+            className={`nested-page-card${section === "requests" ? " is-active" : ""}`}
+            aria-current={section === "requests" ? "page" : undefined}
+          >
+            <span className="nested-page-card-copy">
+              <span className="nested-page-card-title">My Requests</span>
+              <span className="nested-page-card-subtitle">Submitted requests &amp; corrections</span>
+            </span>
+            <span className="nested-page-card-meta">
+              <span className="nested-page-count">{requests.length}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </span>
+          </Link>
+          <Link
+            href="/dashboard/account-requests/approved-directory"
+            className={`nested-page-card${section === "approved-directory" ? " is-active" : ""}`}
+            aria-current={section === "approved-directory" ? "page" : undefined}
+          >
+            <span className="nested-page-card-copy">
+              <span className="nested-page-card-title">Approved Account Directory</span>
+              <span className="nested-page-card-subtitle">Authorized accounts in scope</span>
+            </span>
+            <span className="nested-page-card-meta">
+              <span className="nested-page-count">{users.length}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </span>
+          </Link>
+        </nav>
+      ) : null}
 
       {error && !formOpen ? <ReadableErrorAlert message={error} fallback="Unable to load account information." /> : null}
       {notice ? <p className="user-alert is-success" role="status">{notice}</p> : null}
 
-      <section className="user-list-card" aria-label="Submitted account requests">
-        <h2 className="user-history-title">My requests</h2>
-        {loading ? (
-          <p className="user-table-message">Loading account requests…</p>
-        ) : requests.length === 0 ? (
-          <p className="user-table-message">You have not submitted any account requests.</p>
-        ) : (
-          <div className="user-table-wrap">
-            <table className="user-table">
-              <thead>
-                <tr>
-                  <th scope="col">Proposed account</th>
-                  <th scope="col">Role / position</th>
-                  <th scope="col">Campus / unit</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Submitted</th>
-                  <th scope="col">Decision / action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {requests.map((request) => (
-                  <tr key={request.id}>
-                    <td>
-                      <strong>{request.fullName}</strong>
-                      <span className="user-table-secondary">@{request.username} · {request.email}</span>
-                    </td>
-                    <td>
-                      {request.role.name}
-                      {request.position ? (
-                        <span className="user-table-secondary">{request.position.title}</span>
-                      ) : null}
-                    </td>
-                    <td>
-                      {request.campus?.name ?? "All Campuses"}
-                      {request.organizationalUnit ? (
-                        <span className="user-table-secondary">{request.organizationalUnit.name}</span>
-                      ) : null}
-                    </td>
-                    <td>
-                      <span className={`user-status user-status-${request.status.toLocaleLowerCase("en-US")}`}>
-                        {requestStatus(request.status)}
-                      </span>
-                      {request.approvedUser ? (
-                        <span className="user-table-secondary">
-                          Account: {request.approvedUser.status.replaceAll("_", " ")}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td>{new Date(request.createdAt).toLocaleString()}</td>
-                    <td>
-                      <span>{accountStatusSummary(request)}</span>
-                      <RowActionMenu
-                        label={`${request.fullName} account request`}
-                        actions={[
-                          {
-                            label: "View authorization history",
-                            onSelect: () => setHistoryRequest(request),
-                          },
-                          ...(request.status === "RETURNED_FOR_CORRECTION"
-                            ? [
-                                {
-                                  label: "Correct and resubmit",
-                                  onSelect: () => startCorrection(request),
-                                },
-                              ]
-                            : []),
-                        ]}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {directoryVisible ? (
-        <section className="user-list-card" aria-label="Approved account directory">
-          <h2 className="user-history-title">Approved account directory</h2>
+      {section === "requests" ? (
+        <section className="user-list-card" aria-label="Submitted account requests">
+          <h2 className="user-history-title">My requests</h2>
           {loading ? (
-            <p className="user-table-message">Loading approved accounts…</p>
-          ) : users.length === 0 ? (
-            <p className="user-table-message">No approved accounts are available in your authorized scope.</p>
+            <p className="user-table-message">Loading account requests…</p>
+          ) : requests.length === 0 ? (
+            <p className="user-table-message">You have not submitted any account requests.</p>
           ) : (
             <div className="user-table-wrap">
               <table className="user-table">
                 <thead>
                   <tr>
-                    <th scope="col">Name / username</th>
-                    <th scope="col">Email</th>
-                    <th scope="col">Role</th>
-                    <th scope="col">Campus</th>
+                    <th scope="col">Proposed account</th>
+                    <th scope="col">Role / position</th>
+                    <th scope="col">Campus / unit</th>
                     <th scope="col">Status</th>
+                    <th scope="col">Submitted</th>
+                    <th scope="col">Decision / action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((user) => (
-                    <tr key={user.id}>
-                        <td>
-                          <span className="user-name-cell">
-                            <span className="messaging-avatar" aria-hidden="true">
-                              <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
-                            </span>
-                            <span><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></span>
-                          </span></td>
-                      <td>{user.email ?? "—"}</td>
-                      <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
-                      <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
-                      <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
+                  {requests.map((request) => (
+                    <tr key={request.id}>
+                      <td>
+                        <strong>{request.fullName}</strong>
+                        <span className="user-table-secondary">@{request.username} · {request.email}</span>
+                      </td>
+                      <td>
+                        {request.role.name}
+                        {request.position ? (
+                          <span className="user-table-secondary">{request.position.title}</span>
+                        ) : null}
+                      </td>
+                      <td>
+                        {request.campus?.name ?? "All Campuses"}
+                        {request.organizationalUnit ? (
+                          <span className="user-table-secondary">{request.organizationalUnit.name}</span>
+                        ) : null}
+                      </td>
+                      <td>
+                        <span className={`user-status user-status-${request.status.toLocaleLowerCase("en-US")}`}>
+                          {requestStatus(request.status)}
+                        </span>
+                        {request.approvedUser ? (
+                          <span className="user-table-secondary">
+                            Account: {request.approvedUser.status.replaceAll("_", " ")}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td>{new Date(request.createdAt).toLocaleString()}</td>
+                      <td>
+                        <span>{accountStatusSummary(request)}</span>
+                        <RowActionMenu
+                          label={`${request.fullName} account request`}
+                          actions={[
+                            {
+                              label: "View authorization history",
+                              onSelect: () => setHistoryRequest(request),
+                            },
+                            ...(request.status === "RETURNED_FOR_CORRECTION"
+                              ? [
+                                  {
+                                    label: "Correct and resubmit",
+                                    onSelect: () => startCorrection(request),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -462,6 +488,55 @@ export function AccountRequestWorkspace() {
             </div>
           )}
         </section>
+      ) : null}
+
+      {section === "approved-directory" ? (
+        directoryVisible ? (
+          <section className="user-list-card" aria-label="Approved account directory">
+            <h2 className="user-history-title">Approved account directory</h2>
+            {loading ? (
+              <p className="user-table-message">Loading approved accounts…</p>
+            ) : users.length === 0 ? (
+              <p className="user-table-message">No approved accounts are available in your authorized scope.</p>
+            ) : (
+              <div className="user-table-wrap">
+                <table className="user-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name / username</th>
+                      <th scope="col">Email</th>
+                      <th scope="col">Role</th>
+                      <th scope="col">Campus</th>
+                      <th scope="col">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((user) => (
+                      <tr key={user.id}>
+                        <td>
+                          <span className="user-name-cell">
+                            <span className="messaging-avatar" aria-hidden="true">
+                              <ProfilePhotoImage userId={user.id} hasPhoto={user.hasPhoto} name={user.fullName} size={32} fallback={user.fullName.slice(0, 1).toUpperCase()} />
+                            </span>
+                            <span><strong>{user.fullName}</strong><span className="user-table-secondary">@{user.username}</span></span>
+                          </span>
+                        </td>
+                        <td>{user.email ?? "—"}</td>
+                        <td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
+                        <td>{user.campuses.map(({ campus }) => campus.name).join(", ") || "All Campuses"}</td>
+                        <td><span className={`user-status user-status-${user.status.toLocaleLowerCase("en-US")}`}>{user.status}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="user-list-card" aria-label="Approved account directory">
+            <p className="user-table-message">Approved account directory is not available for this account.</p>
+          </section>
+        )
       ) : null}
 
       {historyRequest ? (
@@ -592,7 +667,6 @@ export function AccountRequestWorkspace() {
           </section>
         </div>
       ) : null}
-      <button type="button" className="user-icon-button user-refresh-button" onClick={() => void load()} aria-label="Refresh account data"><RefreshCw size={16} /></button>
     </section>
   );
 }

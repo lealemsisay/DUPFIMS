@@ -162,7 +162,19 @@ export default async function DashboardModulePage({
   if (module === "notifications") return <NotificationsWorkspace />;
   if (module === "information") return <InformationWorkspace currentUserId={session.user.id} mode="forum" />;
   if (module === "forwarded-information") return <InformationWorkspace currentUserId={session.user.id} mode="forwarded" />;
-  if (module === "messages") return <MessagesWorkspace currentUserId={session.user.id} />;
+  if (module === "messages") {
+    return (
+      <MessagesWorkspace
+        currentUserId={session.user.id}
+        currentUser={{
+          id: session.user.id,
+          fullName: session.user.name ?? session.user.email ?? "You",
+          roles: session.user.roles,
+          hasPhoto: session.user.hasPhoto,
+        }}
+      />
+    );
+  }
   if (module === "reports") {
     return (
       <section className="module-page" aria-labelledby="module-title">

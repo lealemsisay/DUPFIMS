@@ -21,13 +21,21 @@ import { CaseModuleError } from "./case-errors";
 import { getCaseActor, requireCasePermission } from "./case-access";
 import {
   caseQuerySchema,
+  caseExportQuerySchema,
   createCaseSchema,
   deleteCaseSchema,
   forwardCaseSchema,
+  forwardedCaseExportQuerySchema,
+  singleCaseExportQuerySchema,
   studentLookupSchema,
   studentVerifySchema,
   updateCaseSchema,
 } from "./case-validation";
+import {
+  exportCases,
+  exportForwardedCases,
+  exportSingleCase,
+} from "./case-export";
 
 type Middleware = (request: Request, response: Response, next: NextFunction) => void;
 
@@ -148,11 +156,31 @@ export function createCaseRouter({
   );
 
   router.get(
+    "/export",
+    run(async (request, response) => {
+      const query = caseExportQuerySchema.parse(request.query);
+      const payload = await exportCases(request.authenticatedUser!.id, query);
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(payload);
+    }),
+  );
+
+  router.get(
     "/forwarded",
     run(async (request, response) => {
       response.json({
         forwards: await listForwardedCases(request.authenticatedUser!.id),
       });
+    }),
+  );
+
+  router.get(
+    "/forwarded/export",
+    run(async (request, response) => {
+      const query = forwardedCaseExportQuerySchema.parse(request.query);
+      const payload = await exportForwardedCases(request.authenticatedUser!.id, query);
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(payload);
     }),
   );
 
@@ -184,6 +212,20 @@ export function createCaseRouter({
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Cache-Control", "no-store");
       response.send(evidence.data);
+    }),
+  );
+
+  router.get(
+    "/:caseId/export",
+    run(async (request, response) => {
+      const query = singleCaseExportQuerySchema.parse(request.query);
+      const payload = await exportSingleCase(
+        request.authenticatedUser!.id,
+        paramValue(request.params.caseId),
+        query.format,
+      );
+      response.setHeader("Cache-Control", "private, no-store");
+      response.json(payload);
     }),
   );
 
