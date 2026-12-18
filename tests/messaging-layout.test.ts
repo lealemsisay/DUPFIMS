@@ -73,6 +73,12 @@ test("chat composer is outside the scroll container and polling is stable", () =
   assert.match(workspace, /window\.visualViewport/);
   assert.match(workspace, /--messaging-visible-height/);
   assert.doesNotMatch(workspace, /\.scrollIntoView\s*\(/);
+
+  // Pressing Enter in the composer sends the message (Shift+Enter adds a newline).
+  const composerSlice = workspace.slice(composerOpen, workspace.indexOf("</form>", composerOpen));
+  assert.match(composerSlice, /event\.key === "Enter"/);
+  assert.match(composerSlice, /!event\.shiftKey/);
+  assert.match(composerSlice, /submitDraftMessage\(\)/);
 });
 
 test("new conversation dialog disables auto-selected creator and separates direct vs group selection", () => {
@@ -84,4 +90,32 @@ test("new conversation dialog disables auto-selected creator and separates direc
   assert.match(workspace, /type=\{groupMode \? "checkbox" : "radio"\}/);
   assert.match(workspace, /setSelectedRecipients\(\(current\) => current\.slice\(0, 1\)\)/);
 });
+
+test("sidebar header keeps the New message button unobstructed inside the 320px sidebar", () => {
+  const workspace = source("src/components/messages-workspace.tsx");
+  const headerStart = workspace.indexOf('<div className="messaging-sidebar-header">');
+  const searchStart = workspace.indexOf('<div className="messaging-search">', headerStart);
+  assert.ok(headerStart > 0 && searchStart > headerStart);
+  const headerSlice = workspace.slice(headerStart, searchStart);
+  assert.match(headerSlice, /onClick=\{openCompose\}/);
+  assert.match(headerSlice, /New message/);
+  assert.doesNotMatch(headerSlice, /messaging-history-toggle/);
+  assert.match(workspace, /Your current role permissions allow reading messages only\./);
+
+  const migration = source(
+    "prisma/migrations/20261218000000_backfill_messaging_send_permissions/migration.sql",
+  );
+  assert.match(migration, /'messages:send'/);
+  assert.doesNotMatch(migration, /President''s Office Staff/);
+
+  // Conversation list items are <button> elements; avatars inside them must not render nested <button> triggers.
+  const convStart = workspace.indexOf("className={`messaging-conversation");
+  const convEnd = workspace.indexOf("</button>", convStart);
+  assert.ok(convStart > 0 && convEnd > convStart);
+  const convSlice = workspace.slice(convStart, convEnd);
+  assert.match(convSlice, /<ProfilePhotoImage[\s\S]*previewable=\{false\}/);
+});
+
+
+
 

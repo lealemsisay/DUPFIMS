@@ -16,6 +16,7 @@ import { startAuditRetentionSweeper } from "./audit/archiving";
 import { createRolePermissionsRouter } from "./roles/role-permissions-routes";
 import { getDashboardMetrics } from "../src/lib/services/dashboard";
 import { loginSchema, changePasswordSchema } from "../src/lib/validations/auth";
+import { ensureMessagingPermissionsBackfilled } from "./messaging/messaging-permissions-backfill";
 import { isMockDatabaseActive, prisma } from "./prisma";
 import {
   createUserDirectoryRouter,
@@ -855,6 +856,7 @@ export function startBackendServer() {
       console.error("Backend server error:", error);
     }
   });
+  void ensureMessagingPermissionsBackfilled().catch(() => {});
   const outboxTimer = setInterval(() => {
     void processNotificationOutbox().catch(() => {});
   }, 60_000);

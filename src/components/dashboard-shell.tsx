@@ -27,6 +27,7 @@ import type { ReactNode } from "react";
 import { canAccessDashboardRoute } from "@/lib/module-access";
 import { EXECUTIVE_MEMBER_ROLES } from "@/lib/executive-roles";
 import { ProfilePhotoImage } from "./profile-photo-image";
+import { GlobalCallAlert } from "./global-call-alert";
 
 type MessageNotificationItem = {
   id: string;
@@ -841,6 +842,10 @@ export function DashboardShell({
           {children}
         </main>
       </div>
+      <GlobalCallAlert
+        currentUserId={userId}
+        enabled={canReadMessages && !isMessaging}
+      />
     </div>
   );
 }
