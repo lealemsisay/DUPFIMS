@@ -166,6 +166,7 @@ export default async function DashboardModulePage({
     return (
       <MessagesWorkspace
         currentUserId={session.user.id}
+        initialCanSend={session.user.permissions.includes("messages:send")}
         currentUser={{
           id: session.user.id,
           fullName: session.user.name ?? session.user.email ?? "You",

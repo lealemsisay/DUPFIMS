@@ -191,6 +191,8 @@ async function main() {
           passwordHash: await hashPassword(password),
           status: "ACTIVE",
           mustChangePassword: false,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
           ...(target.protectedAccount
             ? { isProtectedAccount: true }
             : {}),
@@ -217,12 +219,12 @@ async function main() {
   const bootstrapPassword = ensureBootstrapPassword();
   const remainingUsers = await prisma.user.findMany({
     where: {
-      status: "ACTIVE",
+      status: { in: ["ACTIVE", "LOCKED"] },
       ...(configuredUsernames.size
         ? { username: { notIn: [...configuredUsernames] } }
         : {}),
     },
-    select: { id: true, username: true },
+    select: { id: true, username: true, email: true },
   });
   const bootstrapHash = await hashPassword(bootstrapPassword);
   for (const user of remainingUsers) {
@@ -231,7 +233,10 @@ async function main() {
         where: { id: user.id },
         data: {
           passwordHash: bootstrapHash,
+          status: "ACTIVE",
           mustChangePassword: false,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
         },
       }),
       prisma.userSession.deleteMany({ where: { userId: user.id } }),
@@ -248,9 +253,10 @@ async function main() {
         },
       }),
     ]);
+    console.log(`Reset account credentials: ${user.username}${user.email ? ` (${user.email})` : ""}`);
   }
   console.log(
-    `Reset ${remainingUsers.length} remaining active account(s) with BOOTSTRAP_ROLE_PASSWORD from backend/.env.`,
+    `Reset ${remainingUsers.length} remaining account(s) with BOOTSTRAP_ROLE_PASSWORD from backend/.env.`,
   );
 }
 

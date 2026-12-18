@@ -4,9 +4,11 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  Clock,
   CornerUpLeft,
   Loader2,
   Lock,
+  MessageSquare,
   MessageSquarePlus,
   Paperclip,
   Phone,
@@ -24,11 +26,13 @@ import { ProfilePhotoImage } from "./profile-photo-image";
 import { ReadableErrorAlert } from "./readable-error-alert";
 import {
   ActiveConversationCallPrompt,
+  CallPermissionDialog,
   FloatingActiveCallBar,
   IncomingCallBanners,
   MessagingCallStage,
   useMessagingCalls,
 } from "./messaging-call-dock";
+import { formatCallDuration, type CallHistoryEntry } from "@/lib/call-types";
 import { apiError } from "@/lib/readable-errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -86,10 +90,15 @@ type Conversation = {
   title: string | null;
   displayName: string;
   participants: Participant[];
+  memberCount: number;
+  membersVisibleToMembers: boolean;
+  canViewMembers: boolean;
+  canManageGroupPermissions: boolean;
   createdAt: string;
   updatedAt: string;
   lastMessage: ChatMessage | null;
   unreadCount: number;
+  messageCount?: number;
   requiresApproval: boolean;
   canApprove: boolean;
 };
@@ -109,7 +118,38 @@ type ConversationThread = {
   title: string | null;
   displayName: string;
   participants: Participant[];
+  memberCount: number;
+  membersVisibleToMembers: boolean;
+  canViewMembers: boolean;
+  canManageGroupPermissions: boolean;
   messages: ChatMessage[];
+  callHistory?: CallHistoryEntry[];
+};
+
+type ChatHistoryItem = {
+  conversationId: string;
+  type: "DIRECT" | "GROUP";
+  displayName: string;
+  memberCount: number;
+  messageCount: number;
+  callCount: number;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+  lastMessage: ChatMessage | null;
+};
+
+type MessagingHistoryResponse = {
+  chats: ChatHistoryItem[];
+  calls: CallHistoryEntry[];
+  summary: {
+    totalChats: number;
+    totalMessages: number;
+    totalCalls: number;
+    audioCalls: number;
+    videoCalls: number;
+    totalDurationSeconds: number;
+  };
 };
 
 type Recipient = {
@@ -178,6 +218,34 @@ function formatTime(iso: string) {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+function formatHistoryDateTime(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function formatCallOutcome(entry: CallHistoryEntry) {
+  switch (entry.outcome) {
+    case "ACTIVE":
+      return "In progress";
+    case "COMPLETED":
+      return `Answered · ${formatCallDuration(entry.durationSeconds)}`;
+    case "DECLINED":
+      return "Declined";
+    case "MISSED":
+      return "No answer";
+    default:
+      return entry.durationSeconds > 0
+        ? `Ended · ${formatCallDuration(entry.durationSeconds)}`
+        : "Ended";
+  }
+}
+
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -218,9 +286,11 @@ type CurrentChatUser = {
 
 export function MessagesWorkspace({
   currentUserId,
+  initialCanSend = false,
   currentUser,
 }: {
   currentUserId: string;
+  initialCanSend?: boolean;
   currentUser?: CurrentChatUser;
 }) {
   const [list, setList] = useState<ConversationList | null>(null);
@@ -252,6 +322,7 @@ export function MessagesWorkspace({
   const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
   const [groupTitle, setGroupTitle] = useState("");
   const [groupMode, setGroupMode] = useState(false);
+  const [groupMembersVisible, setGroupMembersVisible] = useState(true);
   const [creating, setCreating] = useState(false);
   const [composeError, setComposeError] = useState<string>();
 
@@ -259,12 +330,19 @@ export function MessagesWorkspace({
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({});
   const [approvalBusy, setApprovalBusy] = useState<string>();
+  const [membersPanelOpen, setMembersPanelOpen] = useState(false);
+  const [updatingGroupVisibility, setUpdatingGroupVisibility] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [selectedNewMembers, setSelectedNewMembers] = useState<string[]>([]);
   const [addingMembers, setAddingMembers] = useState(false);
   const [addMemberError, setAddMemberError] = useState<string>();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<"all" | "chats" | "video" | "audio">("all");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyData, setHistoryData] = useState<MessagingHistoryResponse | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
-  const canSend = list?.canSend ?? false;
+  const canSend = list?.canSend ?? initialCanSend;
   const canApprove = list?.canApprove ?? false;
   const requiresApproval = list?.requiresApproval ?? false;
 
@@ -280,6 +358,19 @@ export function MessagesWorkspace({
       return null;
     } finally {
       setLoadingList(false);
+    }
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const data = await apiJson<MessagingHistoryResponse>("/api/messaging/history");
+      setHistoryData(data);
+      setError(undefined);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load chat and call history.");
+    } finally {
+      setLoadingHistory(false);
     }
   }, []);
 
@@ -321,7 +412,14 @@ export function MessagesWorkspace({
   const loadThread = useCallback(async (conversationId: string) => {
     // Point polling at the new conversation immediately, before the request
     // finishes, so an older in-flight refresh cannot overwrite it.
+    const switchedThread = activeThreadIdRef.current !== conversationId;
     activeThreadIdRef.current = conversationId;
+    setHistoryOpen(false);
+    if (switchedThread) {
+      setMembersPanelOpen(false);
+      setAddMemberOpen(false);
+      setSelectedNewMembers([]);
+    }
     const requestId = ++threadLoadSeqRef.current;
     setLoadingThread(true);
     try {
@@ -362,10 +460,13 @@ export function MessagesWorkspace({
     callNotice,
     callMinimized,
     elapsedSeconds,
+    permissionPrompt,
     setCallMinimized,
     dismissNotice,
     startConversationCall,
     acceptCall,
+    confirmCallPermission,
+    cancelCallPermission,
     declineIncomingCall,
     leaveActiveCall,
     toggleAudio,
@@ -525,6 +626,7 @@ export function MessagesWorkspace({
     setSelectedRecipients([]);
     setGroupTitle("");
     setGroupMode(false);
+    setGroupMembersVisible(true);
     setRecipientSearch("");
     if (!recipients) void loadRecipients();
   }
@@ -566,6 +668,7 @@ export function MessagesWorkspace({
             type: groupMode ? "GROUP" : "DIRECT",
             title: groupMode ? groupTitle.trim() : undefined,
             participantIds: selectedRecipients,
+            ...(groupMode ? { membersVisibleToMembers: groupMembersVisible } : {}),
           }),
         },
       );
@@ -580,9 +683,8 @@ export function MessagesWorkspace({
     }
   }
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!thread) return;
+  async function submitDraftMessage() {
+    if (!thread || !canSend || sending) return;
     if (!draft.trim() && attachments.length === 0) return;
     setSending(true);
     setError(undefined);
@@ -606,6 +708,11 @@ export function MessagesWorkspace({
     } finally {
       setSending(false);
     }
+  }
+
+  function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submitDraftMessage();
   }
 
   async function addAttachments(files: FileList | null) {
@@ -691,6 +798,65 @@ export function MessagesWorkspace({
     [availableRecipients, selectedRecipients],
   );
 
+  const filteredHistoryEntries = useMemo(() => {
+    if (!historyData) return [];
+    const term = historySearch.trim().toLowerCase();
+    const chatRows =
+      historyFilter === "all" || historyFilter === "chats"
+        ? historyData.chats
+            .filter((chat) => {
+              if (!term) return true;
+              return (
+                chat.displayName.toLowerCase().includes(term) ||
+                (chat.lastMessage?.body.toLowerCase().includes(term) ?? false) ||
+                (chat.lastMessage?.sender.fullName.toLowerCase().includes(term) ?? false)
+              );
+            })
+            .map((chat) => ({
+              kind: "chat" as const,
+              sortAt: chat.updatedAt,
+              chat,
+            }))
+        : [];
+
+    const callRows =
+      historyFilter === "all" || historyFilter === "video" || historyFilter === "audio"
+        ? historyData.calls
+            .filter((call) => {
+              if (historyFilter === "video" && call.mode !== "VIDEO") return false;
+              if (historyFilter === "audio" && call.mode !== "AUDIO") return false;
+              if (!term) return true;
+              return (
+                call.conversationTitle.toLowerCase().includes(term) ||
+                call.startedByName.toLowerCase().includes(term)
+              );
+            })
+            .map((call) => ({
+              kind: "call" as const,
+              sortAt: call.startedAt,
+              call,
+            }))
+        : [];
+
+    return [...chatRows, ...callRows].sort((a, b) => b.sortAt.localeCompare(a.sortAt));
+  }, [historyData, historyFilter, historySearch]);
+
+  const threadTimeline = useMemo(() => {
+    if (!thread) return [];
+    return [
+      ...thread.messages.map((message) => ({
+        kind: "message" as const,
+        sortAt: message.createdAt,
+        message,
+      })),
+      ...(thread.callHistory ?? []).map((call) => ({
+        kind: "call" as const,
+        sortAt: call.startedAt,
+        call,
+      })),
+    ].sort((a, b) => new Date(a.sortAt).getTime() - new Date(b.sortAt).getTime());
+  }, [thread]);
+
   function toggleRecipient(id: string) {
     if (id === currentUserId) return;
     setComposeError(undefined);
@@ -721,6 +887,31 @@ export function MessagesWorkspace({
       setAddMemberError(cause instanceof Error ? cause.message : "Unable to add members.");
     } finally {
       setAddingMembers(false);
+    }
+  }
+
+  async function toggleGroupMembersVisibility(nextVisible: boolean) {
+    if (!thread || thread.type !== "GROUP" || !thread.canManageGroupPermissions) return;
+    setUpdatingGroupVisibility(true);
+    setError(undefined);
+    try {
+      await apiJson(`/api/messaging/conversations/${thread.id}/permissions`, {
+        method: "PATCH",
+        body: JSON.stringify({ membersVisibleToMembers: nextVisible }),
+      });
+      setNotice(
+        nextVisible
+          ? "Group member list is now visible to all members."
+          : "Group member list is now restricted to group administrators.",
+      );
+      await refreshThread(thread.id);
+      await loadConversations();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Unable to update group member visibility.",
+      );
+    } finally {
+      setUpdatingGroupVisibility(false);
     }
   }
 
@@ -779,7 +970,10 @@ export function MessagesWorkspace({
               <button
                 type="button"
                 className="user-icon-button"
-                onClick={() => void loadConversations()}
+                onClick={() => {
+                  void loadConversations();
+                  if (historyOpen) void loadHistory();
+                }}
                 aria-label="Refresh conversations"
                 title="Refresh"
               >
@@ -790,9 +984,10 @@ export function MessagesWorkspace({
                   type="button"
                   className="user-primary-button"
                   onClick={openCompose}
-                  title="Start a conversation"
+                  aria-label="Create new message"
+                  title="Create new message"
                 >
-                  <MessageSquarePlus size={15} /> New
+                  <MessageSquarePlus size={15} aria-hidden="true" /> New message
                 </button>
               ) : null}
             </div>
@@ -808,6 +1003,28 @@ export function MessagesWorkspace({
               aria-label="Search conversations"
             />
           </div>
+
+          <button
+            type="button"
+            className={`messaging-history-toggle${historyOpen ? " is-active" : ""}`}
+            onClick={() => {
+              setHistoryOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  setMobileView("thread");
+                  void loadHistory();
+                } else {
+                  setMobileView(thread ? "thread" : "list");
+                }
+                return next;
+              });
+            }}
+            aria-pressed={historyOpen}
+            title="View chat, audio, and video call history"
+          >
+            <Clock size={15} aria-hidden="true" />
+            <span>Chat &amp; call history</span>
+          </button>
 
           {canApprove ? (
             <button
@@ -910,6 +1127,7 @@ export function MessagesWorkspace({
                           hasPhoto={other?.hasPhoto}
                           name={other?.fullName ?? conversation.displayName}
                           size={32}
+                          previewable={false}
                           fallback={initials(other?.fullName ?? conversation.displayName)}
                         />
                       )}
@@ -952,7 +1170,200 @@ export function MessagesWorkspace({
         </aside>
 
         <section className="messaging-thread" aria-label="Conversation">
-          {thread ? (
+          {historyOpen ? (
+            <div className="messaging-history-panel">
+              <header className="messaging-thread-header">
+                <button
+                  type="button"
+                  className="messaging-back"
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    setMobileView("list");
+                  }}
+                  aria-label="Back to conversations"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span className="messaging-avatar" aria-hidden="true">
+                  <Clock size={17} />
+                </span>
+                <div className="messaging-thread-title">
+                  <strong>Chat &amp; Call History</strong>
+                  <span>Chats, audio calls, and video calls across your conversations</span>
+                </div>
+                <div className="messaging-thread-call-actions">
+                  <button
+                    type="button"
+                    className="user-secondary-button"
+                    onClick={() => void loadHistory()}
+                    disabled={loadingHistory}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>{loadingHistory ? "Refreshing…" : "Refresh"}</span>
+                  </button>
+                  {thread ? (
+                    <button
+                      type="button"
+                      className="user-primary-button"
+                      onClick={() => setHistoryOpen(false)}
+                    >
+                      Back to chat
+                    </button>
+                  ) : null}
+                </div>
+              </header>
+
+              <div className="messaging-history-body">
+                {historyData ? (
+                  <div className="messaging-history-summary">
+                    <div className="messaging-history-stat">
+                      <span>Chats</span>
+                      <strong>{historyData.summary.totalChats}</strong>
+                    </div>
+                    <div className="messaging-history-stat">
+                      <span>Messages</span>
+                      <strong>{historyData.summary.totalMessages}</strong>
+                    </div>
+                    <div className="messaging-history-stat">
+                      <span>Video calls</span>
+                      <strong>{historyData.summary.videoCalls}</strong>
+                    </div>
+                    <div className="messaging-history-stat">
+                      <span>Audio calls</span>
+                      <strong>{historyData.summary.audioCalls}</strong>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="messaging-history-controls">
+                  <div className="messaging-history-tabs" role="tablist" aria-label="Filter history">
+                    {(
+                      [
+                        ["all", "All activity"],
+                        ["chats", "Chats"],
+                        ["video", "Video calls"],
+                        ["audio", "Audio calls"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={historyFilter === key}
+                        className={`messaging-history-tab${historyFilter === key ? " is-active" : ""}`}
+                        onClick={() => setHistoryFilter(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="messaging-recipient-search-box messaging-history-search">
+                    <Search size={14} className="messaging-recipient-search-icon" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={historySearch}
+                      onChange={(event) => setHistorySearch(event.target.value)}
+                      placeholder="Filter by name, caller, or message…"
+                      aria-label="Filter chat and call history"
+                    />
+                  </div>
+                </div>
+
+                <div className="messaging-history-list">
+                  {loadingHistory && !historyData ? (
+                    <p className="messaging-empty">Loading chat and call history…</p>
+                  ) : !historyData ? (
+                    <p className="messaging-empty">No history available yet.</p>
+                  ) : filteredHistoryEntries.length === 0 ? (
+                    <p className="messaging-empty">No matching chat messages or calls found.</p>
+                  ) : (
+                    filteredHistoryEntries.map((entry) => {
+                      if (entry.kind === "call") {
+                        const { call } = entry;
+                        return (
+                          <div key={`history-call-${call.callId}`} className="messaging-history-row">
+                            <span
+                              className={`messaging-history-icon is-${call.mode.toLowerCase()}`}
+                              aria-hidden="true"
+                            >
+                              {call.mode === "VIDEO" ? <Video size={16} /> : <Phone size={16} />}
+                            </span>
+                            <div className="messaging-history-copy">
+                              <div className="messaging-history-title-line">
+                                <strong>{call.conversationTitle}</strong>
+                                <span>
+                                  {call.mode === "VIDEO" ? "Video call" : "Audio call"} ·{" "}
+                                  {call.conversationType === "GROUP" ? "Group" : "Direct"}
+                                </span>
+                              </div>
+                              <p className="messaging-history-meta-line">
+                                Started by{" "}
+                                {call.startedByUserId === currentUserId ? "you" : call.startedByName}{" "}
+                                · {formatHistoryDateTime(call.startedAt)}
+                              </p>
+                            </div>
+                            <span className={`messaging-history-outcome is-${call.outcome.toLowerCase()}`}>
+                              {formatCallOutcome(call)}
+                            </span>
+                            <button
+                              type="button"
+                              className="user-secondary-button"
+                              onClick={() => void loadThread(call.conversationId)}
+                            >
+                              Open chat
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const { chat } = entry;
+                      return (
+                        <div key={`history-chat-${chat.conversationId}`} className="messaging-history-row">
+                          <span className="messaging-history-icon is-chat" aria-hidden="true">
+                            {chat.type === "GROUP" ? (
+                              <Users size={16} />
+                            ) : (
+                              <MessageSquare size={16} />
+                            )}
+                          </span>
+                          <div className="messaging-history-copy">
+                            <div className="messaging-history-title-line">
+                              <strong>{chat.displayName}</strong>
+                              <span>
+                                {chat.type === "GROUP"
+                                  ? `Group · ${chat.memberCount} members`
+                                  : "Direct chat"}{" "}
+                                · {chat.messageCount} message{chat.messageCount === 1 ? "" : "s"}
+                                {chat.callCount > 0
+                                  ? ` · ${chat.callCount} call${chat.callCount === 1 ? "" : "s"}`
+                                  : ""}
+                              </span>
+                            </div>
+                            <p className="messaging-history-meta-line">
+                              {chat.lastMessage
+                                ? `${chat.lastMessage.sender.fullName}: ${chat.lastMessage.body}`
+                                : "No messages yet"}{" "}
+                              · {formatHistoryDateTime(chat.updatedAt)}
+                            </p>
+                          </div>
+                          {chat.unreadCount > 0 ? (
+                            <span className="messaging-history-unread">{chat.unreadCount} unread</span>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="user-secondary-button"
+                            onClick={() => void loadThread(chat.conversationId)}
+                          >
+                            Open chat
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : thread ? (
             <>
               <header className="messaging-thread-header">
                 <button
@@ -985,7 +1396,9 @@ export function MessagesWorkspace({
                   <strong>{thread.displayName}</strong>
                   <span>
                     {thread.type === "GROUP"
-                      ? `${thread.participants.length} members`
+                      ? `${thread.memberCount ?? thread.participants.length} members${
+                          !thread.membersVisibleToMembers ? " · Roster restricted" : ""
+                        }`
                       : thread.participants.find(
                             (participant) => participant.userId !== currentUserId,
                           )?.roles.join(", ") || "Direct message"}
@@ -1037,7 +1450,7 @@ export function MessagesWorkspace({
                       </div>
                     );
                   }
-                  if (!canSend || thread.participants.length < 2) {
+                  if (!canSend || (thread.memberCount ?? thread.participants.length) < 2) {
                     return null;
                   }
                   return (
@@ -1046,7 +1459,7 @@ export function MessagesWorkspace({
                         type="button"
                         className="call-header-button"
                         disabled={callBusy}
-                        onClick={() => void startConversationCall(thread.id, "AUDIO")}
+                        onClick={() => void startConversationCall(thread.id, "AUDIO", thread.displayName)}
                         aria-label={`Start audio call in ${thread.displayName}`}
                         title="Start audio call"
                       >
@@ -1057,7 +1470,7 @@ export function MessagesWorkspace({
                         type="button"
                         className="call-header-button"
                         disabled={callBusy}
-                        onClick={() => void startConversationCall(thread.id, "VIDEO")}
+                        onClick={() => void startConversationCall(thread.id, "VIDEO", thread.displayName)}
                         aria-label={`Start video call in ${thread.displayName}`}
                         title="Start video call"
                       >
@@ -1076,24 +1489,119 @@ export function MessagesWorkspace({
                 </p>
               ) : null}
 
-              {thread.type === "GROUP" &&
-              canSend &&
-              thread.participants.find((participant) => participant.userId === currentUserId)
-                ?.isAdmin ? (
+              {thread.type === "GROUP" ? (
                 <div className="group-member-tools">
-                  <button
-                    type="button"
-                    className="user-secondary-button"
-                    onClick={() => {
-                      setAddMemberOpen((open) => !open);
-                      setAddMemberError(undefined);
-                      if (!recipients) void loadRecipients();
-                    }}
-                    aria-expanded={addMemberOpen}
-                  >
-                    <UserPlus size={13} /> Add member
-                  </button>
-                  {addMemberOpen ? (
+                  <div className="group-member-tools-bar">
+                    <button
+                      type="button"
+                      className={`user-secondary-button group-members-trigger${membersPanelOpen ? " is-active" : ""}`}
+                      onClick={() => setMembersPanelOpen((open) => !open)}
+                      aria-expanded={membersPanelOpen}
+                    >
+                      <Users size={13} aria-hidden="true" />
+                      <span>Members ({thread.memberCount ?? thread.participants.length})</span>
+                    </button>
+
+                    {canSend && thread.canManageGroupPermissions ? (
+                      <>
+                        <button
+                          type="button"
+                          className="user-secondary-button"
+                          onClick={() => {
+                            setAddMemberOpen((open) => !open);
+                            setAddMemberError(undefined);
+                            if (!recipients) void loadRecipients();
+                          }}
+                          aria-expanded={addMemberOpen}
+                        >
+                          <UserPlus size={13} aria-hidden="true" />
+                          <span>Add member</span>
+                        </button>
+                        <label
+                          className="group-visibility-toggle"
+                          title="Allow all group members to view the participant list"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={thread.membersVisibleToMembers}
+                            disabled={updatingGroupVisibility}
+                            onChange={(event) =>
+                              void toggleGroupMembersVisibility(event.target.checked)
+                            }
+                          />
+                          <span>Visible to members</span>
+                        </label>
+                      </>
+                    ) : !thread.canViewMembers ? (
+                      <span className="group-visibility-restricted-badge">
+                        <Lock size={12} aria-hidden="true" />
+                        <span>Member list hidden by admin</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {membersPanelOpen ? (
+                    <div className="group-members-panel" role="region" aria-label="Group members">
+                      {thread.canManageGroupPermissions ? (
+                        <div className="group-members-permission-summary">
+                          <span>
+                            {thread.membersVisibleToMembers
+                              ? "Permission active: All group members can see the participant list."
+                              : "Restricted: Only group administrators can view the full participant list."}
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {thread.canViewMembers ? (
+                        <ul className="group-members-list">
+                          {thread.participants.map((participant) => {
+                            const isSelf = participant.userId === currentUserId;
+                            return (
+                              <li key={participant.userId} className="group-member-row">
+                                <span className="messaging-avatar" aria-hidden="true">
+                                  <ProfilePhotoImage
+                                    userId={participant.id}
+                                    hasPhoto={participant.hasPhoto}
+                                    name={participant.fullName}
+                                    size={32}
+                                    fallback={initials(participant.fullName)}
+                                  />
+                                </span>
+                                <span className="group-member-identity">
+                                  <strong>
+                                    {participant.fullName}
+                                    {isSelf ? " (You)" : ""}
+                                  </strong>
+                                  <span>
+                                    @{participant.username}
+                                    {participant.roles.length
+                                      ? ` · ${participant.roles.join(", ")}`
+                                      : ""}
+                                  </span>
+                                </span>
+                                {participant.isAdmin ? (
+                                  <span className="group-member-role-label">Group admin</span>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <div className="group-members-hidden-notice">
+                          <Lock size={15} aria-hidden="true" />
+                          <div>
+                            <strong>Member list is restricted</strong>
+                            <p>
+                              Only group administrators currently have permission to view who is in{" "}
+                              {thread.displayName}.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {addMemberOpen && canSend && thread.canManageGroupPermissions ? (
                     <div className="group-member-picker">
                       {addMemberError ? (
                         <ReadableErrorAlert message={addMemberError} />
@@ -1195,12 +1703,38 @@ export function MessagesWorkspace({
               <div className="messaging-messages">
                 {loadingThread ? (
                   <p className="messaging-empty">Loading messages…</p>
-                ) : thread.messages.length === 0 ? (
+                ) : threadTimeline.length === 0 ? (
                   <p className="messaging-empty">
-                    No messages yet. Say hello to start the conversation.
+                    No messages or calls yet. Say hello or start a call.
                   </p>
                 ) : (
-                  thread.messages.map((message) => {
+                  threadTimeline.map((item) => {
+                    if (item.kind === "call") {
+                      const { call } = item;
+                      return (
+                        <div
+                          key={`call-${call.callId}`}
+                          className={`messaging-call-event is-${call.outcome.toLowerCase()}`}
+                        >
+                          <span className="messaging-call-event-icon" aria-hidden="true">
+                            {call.mode === "VIDEO" ? <Video size={14} /> : <Phone size={14} />}
+                          </span>
+                          <div className="messaging-call-event-copy">
+                            <strong>
+                              {call.mode === "VIDEO" ? "Video call" : "Audio call"} ·{" "}
+                              <span>{formatCallOutcome(call)}</span>
+                            </strong>
+                            <span>
+                              Started by{" "}
+                              {call.startedByUserId === currentUserId ? "you" : call.startedByName} ·{" "}
+                              <time dateTime={call.startedAt}>{formatTime(call.startedAt)}</time>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const { message } = item;
                     const own = message.sender.id === currentUserId;
                     const others = thread.participants.filter(
                       (participant) => participant.userId !== currentUserId,
@@ -1365,6 +1899,16 @@ export function MessagesWorkspace({
                   <textarea
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        void submitDraftMessage();
+                      }
+                    }}
                     rows={1}
                     maxLength={5000}
                     placeholder={
@@ -1392,7 +1936,11 @@ export function MessagesWorkspace({
                 <button type="button" className="user-primary-button" onClick={openCompose}>
                   <MessageSquarePlus size={15} /> New conversation
                 </button>
-              ) : null}
+              ) : (
+                <p className="messaging-empty">
+                  Your current role permissions allow reading messages only.
+                </p>
+              )}
             </div>
           )}
         </section>
@@ -1497,6 +2045,19 @@ export function MessagesWorkspace({
                       maxLength={120}
                       required
                     />
+                    <label className="messaging-compose-visibility-toggle">
+                      <input
+                        type="checkbox"
+                        checked={groupMembersVisible}
+                        onChange={(event) => setGroupMembersVisible(event.target.checked)}
+                      />
+                      <span className="messaging-compose-visibility-copy">
+                        <strong>Visible to group members</strong>
+                        <small>
+                          Allow all group members to view the full member list. Turn off to limit roster access to group administrators.
+                        </small>
+                      </span>
+                    </label>
                   </section>
                 ) : null}
 
@@ -1578,6 +2139,7 @@ export function MessagesWorkspace({
                           hasPhoto={currentUser?.hasPhoto}
                           name={currentUser?.fullName ?? "You"}
                           size={32}
+                          previewable={false}
                           fallback={initials(currentUser?.fullName ?? "You")}
                         />
                       </span>
@@ -1619,6 +2181,7 @@ export function MessagesWorkspace({
                                 hasPhoto={recipient.hasPhoto}
                                 name={recipient.fullName}
                                 size={32}
+                                previewable={false}
                                 fallback={initials(recipient.fullName)}
                               />
                             </span>
@@ -1686,6 +2249,13 @@ export function MessagesWorkspace({
           </div>
         </div>
       ) : null}
+
+      <CallPermissionDialog
+        prompt={permissionPrompt}
+        onAllow={() => void confirmCallPermission(false)}
+        onJoinListenOnly={() => void confirmCallPermission(true)}
+        onCancel={cancelCallPermission}
+      />
     </div>
   );
 }

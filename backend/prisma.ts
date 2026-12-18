@@ -66,30 +66,132 @@ function createPrismaInstance(): PrismaClient {
   const getActive = (): PrismaClient =>
     globalForPrisma.backendPrismaFallbackActive ? mockClient : realClient;
 
+  type PendingPrismaCall = {
+    prop: string | symbol;
+    subProp?: string | symbol;
+    args: unknown[];
+    rawPromise: PromiseLike<unknown>;
+  };
+
+  const pendingPrismaCalls = new WeakMap<object, PendingPrismaCall>();
+
+  const invokeClientMethod = (
+    client: PrismaClient,
+    prop: string | symbol,
+    subProp: string | symbol | undefined,
+    args: unknown[],
+  ): unknown => {
+    const target = client as unknown as Record<string | symbol, unknown>;
+    const owner = subProp
+      ? (target[prop] as Record<string | symbol, (...a: unknown[]) => unknown>)
+      : (target as unknown as Record<string | symbol, (...a: unknown[]) => unknown>);
+    const fnName = subProp ?? prop;
+    return owner[fnName](...args);
+  };
+
+  const switchToMockDatabase = () => {
+    if (!globalForPrisma.backendPrismaFallbackActive) {
+      console.warn(
+        "[AI Studio] PostgreSQL unreachable — switching to seeded in-memory mock database.",
+      );
+      globalForPrisma.backendPrismaFallbackActive = true;
+    }
+  };
+
   const wrapMethod = (prop: string | symbol, subProp?: string | symbol) => {
-    return async (...args: unknown[]) => {
-      const target = getActive() as unknown as Record<string | symbol, unknown>;
-      const owner = subProp
-        ? (target[prop] as Record<string | symbol, (...a: unknown[]) => unknown>)
-        : (target as unknown as Record<string | symbol, (...a: unknown[]) => unknown>);
-      const fnName = subProp ?? prop;
+    return (...args: unknown[]) => {
+      if (globalForPrisma.backendPrismaFallbackActive) {
+        return invokeClientMethod(mockClient, prop, subProp, args);
+      }
+
+      let rawResult: unknown;
       try {
-        return await owner[fnName](...args);
+        rawResult = invokeClientMethod(realClient, prop, subProp, args);
       } catch (error) {
         if (!globalForPrisma.backendPrismaFallbackActive && isDatabaseUnreachableError(error)) {
-          console.warn(
-            "[AI Studio] PostgreSQL unreachable — switching to seeded in-memory mock database.",
-          );
-          globalForPrisma.backendPrismaFallbackActive = true;
-          const mockTarget = mockClient as unknown as Record<string | symbol, unknown>;
-          const mockOwner = subProp
-            ? (mockTarget[prop] as Record<string | symbol, (...a: unknown[]) => unknown>)
-            : (mockTarget as unknown as Record<string | symbol, (...a: unknown[]) => unknown>);
-          return await mockOwner[fnName](...args);
+          switchToMockDatabase();
+          return invokeClientMethod(mockClient, prop, subProp, args);
         }
         throw error;
       }
+
+      if (
+        !rawResult ||
+        (typeof rawResult !== "object" && typeof rawResult !== "function") ||
+        typeof (rawResult as PromiseLike<unknown>).then !== "function"
+      ) {
+        return rawResult;
+      }
+
+      const rawPromise = rawResult as PromiseLike<unknown>;
+      let protectedPromise: Promise<unknown> | undefined;
+
+      const getProtectedPromise = (): Promise<unknown> => {
+        if (!protectedPromise) {
+          protectedPromise = Promise.resolve(rawPromise).catch((error: unknown) => {
+            if (!globalForPrisma.backendPrismaFallbackActive && isDatabaseUnreachableError(error)) {
+              switchToMockDatabase();
+              return invokeClientMethod(mockClient, prop, subProp, args);
+            }
+            throw error;
+          });
+        }
+        return protectedPromise;
+      };
+
+      const wrappedPromise = new Proxy(rawResult as object, {
+        get(target, trapProp) {
+          if (trapProp === "then") {
+            return (
+              onFulfilled?: ((value: unknown) => unknown) | null,
+              onRejected?: ((reason: unknown) => unknown) | null,
+            ) => getProtectedPromise().then(onFulfilled, onRejected);
+          }
+          if (trapProp === "catch") {
+            return (onRejected?: ((reason: unknown) => unknown) | null) =>
+              getProtectedPromise().catch(onRejected);
+          }
+          if (trapProp === "finally") {
+            return (onFinally?: (() => void) | null) =>
+              getProtectedPromise().finally(onFinally);
+          }
+          const value = Reflect.get(target, trapProp, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+
+      pendingPrismaCalls.set(wrappedPromise, {
+        prop,
+        subProp,
+        args,
+        rawPromise,
+      });
+
+      return wrappedPromise;
     };
+  };
+
+  const toMockTransactionArg = (fnOrArray: unknown): unknown => {
+    if (!Array.isArray(fnOrArray)) return fnOrArray;
+    return fnOrArray.map((item) => {
+      if (item && typeof item === "object") {
+        const pending = pendingPrismaCalls.get(item);
+        if (pending) {
+          return invokeClientMethod(mockClient, pending.prop, pending.subProp, pending.args);
+        }
+      }
+      return item;
+    });
+  };
+
+  const toRealTransactionArg = (fnOrArray: unknown): unknown => {
+    if (!Array.isArray(fnOrArray)) return fnOrArray;
+    return fnOrArray.map((item) => {
+      if (item && typeof item === "object") {
+        return pendingPrismaCalls.get(item)?.rawPromise ?? item;
+      }
+      return item;
+    });
   };
 
   return new Proxy({} as PrismaClient, {
@@ -99,19 +201,22 @@ function createPrismaInstance(): PrismaClient {
       const value = active[prop];
       if (typeof value === "function") {
         if (prop === "$transaction") {
-          return async (fnOrArray: unknown) => {
+          return async (fnOrArray: unknown, options?: unknown) => {
             if (globalForPrisma.backendPrismaFallbackActive) {
-              return (mockClient.$transaction as (arg: unknown) => Promise<unknown>)(fnOrArray);
+              return (
+                mockClient.$transaction as (arg: unknown, opts?: unknown) => Promise<unknown>
+              )(toMockTransactionArg(fnOrArray), options);
             }
             try {
-              return await (realClient.$transaction as (arg: unknown) => Promise<unknown>)(fnOrArray);
+              return await (
+                realClient.$transaction as (arg: unknown, opts?: unknown) => Promise<unknown>
+              )(toRealTransactionArg(fnOrArray), options);
             } catch (error) {
               if (isDatabaseUnreachableError(error)) {
-                console.warn(
-                  "[AI Studio] PostgreSQL unreachable — switching to seeded in-memory mock database.",
-                );
-                globalForPrisma.backendPrismaFallbackActive = true;
-                return (mockClient.$transaction as (arg: unknown) => Promise<unknown>)(fnOrArray);
+                switchToMockDatabase();
+                return (
+                  mockClient.$transaction as (arg: unknown, opts?: unknown) => Promise<unknown>
+                )(toMockTransactionArg(fnOrArray), options);
               }
               throw error;
             }
@@ -121,8 +226,16 @@ function createPrismaInstance(): PrismaClient {
       }
       if (value && typeof value === "object") {
         return new Proxy(value, {
-          get(_subTarget, subProp) {
-            return wrapMethod(prop, subProp);
+          get(subTarget, subProp) {
+            const currentOwner = (getActive() as unknown as Record<string | symbol, unknown>)[prop];
+            const currentVal =
+              currentOwner && typeof currentOwner === "object"
+                ? Reflect.get(currentOwner, subProp, currentOwner)
+                : Reflect.get(subTarget, subProp, subTarget);
+            if (typeof currentVal === "function") {
+              return wrapMethod(prop, subProp);
+            }
+            return currentVal;
           },
         });
       }

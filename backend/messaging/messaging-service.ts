@@ -148,6 +148,57 @@ export function isBroadcastLeader(roleNames: string[]) {
   );
 }
 
+const visibilityCacheHost = globalThis as typeof globalThis & {
+  __dupfimsConversationVisibility?: Map<string, boolean>;
+};
+
+function getVisibilityCache() {
+  if (!visibilityCacheHost.__dupfimsConversationVisibility) {
+    visibilityCacheHost.__dupfimsConversationVisibility = new Map();
+  }
+  return visibilityCacheHost.__dupfimsConversationVisibility;
+}
+
+async function resolveConversationVisibilityMap(conversationIds: string[]) {
+  const uniqueIds = [...new Set(conversationIds.filter(Boolean))];
+  const cache = getVisibilityCache();
+  const missingIds = uniqueIds.filter((id) => !cache.has(id));
+
+  if (missingIds.length > 0) {
+    const logs = await prisma.auditLog.findMany({
+      where: {
+        entityType: "Conversation",
+        entityId: { in: missingIds },
+        action: {
+          in: ["CONVERSATION_CREATED", "CONVERSATION_PERMISSIONS_UPDATED"],
+        },
+      },
+      orderBy: { createdAt: "asc" },
+      select: { entityId: true, detail: true },
+    });
+    for (const log of logs) {
+      if (!log.entityId || !log.detail || typeof log.detail !== "object" || Array.isArray(log.detail)) {
+        continue;
+      }
+      const value = (log.detail as Record<string, unknown>).membersVisibleToMembers;
+      if (typeof value === "boolean") {
+        cache.set(log.entityId, value);
+      }
+    }
+    for (const id of missingIds) {
+      if (!cache.has(id)) {
+        cache.set(id, true);
+      }
+    }
+  }
+
+  const result = new Map<string, boolean>();
+  for (const id of uniqueIds) {
+    result.set(id, cache.get(id) ?? true);
+  }
+  return result;
+}
+
 function conversationTitle(
   conversation: ConversationWithParticipants,
   viewerId: string,
@@ -174,6 +225,31 @@ export function serializeParticipant(
     lastReadAt: participant.lastReadAt?.toISOString() ?? null,
     isAdmin: participant.isAdmin,
     hasPhoto: Boolean(participant.user.profilePhotoUpdatedAt),
+  };
+}
+
+function buildConversationVisibilityForViewer(
+  conversation: ConversationWithParticipants,
+  viewerId: string,
+  membersVisibleToMembers: boolean,
+) {
+  const viewerMembership = conversation.participants.find(
+    (participant) => participant.userId === viewerId,
+  );
+  const isGroup = conversation.type === "GROUP";
+  const isGroupAdmin = isGroup && Boolean(viewerMembership?.isAdmin);
+  const effectiveVisible = isGroup ? membersVisibleToMembers : true;
+  const canViewMembers = !isGroup || isGroupAdmin || effectiveVisible;
+  const visibleParticipants = canViewMembers
+    ? conversation.participants
+    : conversation.participants.filter((participant) => participant.userId === viewerId);
+
+  return {
+    membersVisibleToMembers: effectiveVisible,
+    canViewMembers,
+    canManageGroupPermissions: isGroupAdmin,
+    memberCount: conversation.participants.length,
+    participants: visibleParticipants.map(serializeParticipant),
   };
 }
 
@@ -274,13 +350,17 @@ export async function listConversations(
     take: 100,
   });
 
+  const visibilityByConversation = await resolveConversationVisibilityMap(
+    conversations.map((conversation) => conversation.id),
+  );
+
   const results = await Promise.all(
     conversations.map(async (conversation) => {
       const membership = conversation.participants.find(
         (participant) => participant.userId === userId,
       );
       const lastReadAt = membership?.lastReadAt ?? new Date(0);
-      const [lastMessage, unreadCount] = await Promise.all([
+      const [lastMessage, unreadCount, messageCount] = await Promise.all([
         prisma.chatMessage.findFirst({
           where: {
             conversationId: conversation.id,
@@ -300,18 +380,30 @@ export async function listConversations(
             ],
           },
         }),
+        prisma.chatMessage.count({
+          where: {
+            conversationId: conversation.id,
+            OR: [{ status: "APPROVED" }, { senderId: userId }],
+          },
+        }),
       ]);
+      const visibility = buildConversationVisibilityForViewer(
+        conversation,
+        userId,
+        visibilityByConversation.get(conversation.id) ?? true,
+      );
       return {
         id: conversation.id,
         type: conversation.type,
         title: conversation.title,
         displayName: conversationTitle(conversation, userId),
-        participants: conversation.participants.map(serializeParticipant),
+        ...visibility,
         createdBy: conversation.createdBy,
         createdAt: conversation.createdAt.toISOString(),
         updatedAt: conversation.updatedAt.toISOString(),
         lastMessage: lastMessage ? serializeMessage(lastMessage) : null,
         unreadCount,
+        messageCount,
         // Ordinary group conversations are delivered immediately. Broadcast
         // approval applies to announcements, not group chat.
         requiresApproval: false,
@@ -336,13 +428,21 @@ export async function getConversation(
   conversationId: string,
 ) {
   const conversation = await loadConversationForUser(conversationId, userId);
-  const messages = await visibleMessages(conversationId, userId);
+  const [messages, visibilityByConversation] = await Promise.all([
+    visibleMessages(conversationId, userId),
+    resolveConversationVisibilityMap([conversationId]),
+  ]);
+  const visibility = buildConversationVisibilityForViewer(
+    conversation,
+    userId,
+    visibilityByConversation.get(conversationId) ?? true,
+  );
   return {
     id: conversation.id,
     type: conversation.type,
     title: conversation.title,
     displayName: conversationTitle(conversation, userId),
-    participants: conversation.participants.map(serializeParticipant),
+    ...visibility,
     createdBy: conversation.createdBy,
     createdAt: conversation.createdAt.toISOString(),
     updatedAt: conversation.updatedAt.toISOString(),
@@ -470,7 +570,12 @@ async function assertRecipientsAllowed(
 export async function createConversation(
   actorId: string,
   permissions: MessagingPermissionSet,
-  input: { type: "DIRECT" | "GROUP"; title?: string; participantIds: string[] },
+  input: {
+    type: "DIRECT" | "GROUP";
+    title?: string;
+    participantIds: string[];
+    membersVisibleToMembers?: boolean;
+  },
 ) {
   if (!canSendMessages(permissions)) {
     throw new MessagingError("You are not authorized to send messages.", 403, "MESSAGES_FORBIDDEN");
@@ -499,6 +604,9 @@ export async function createConversation(
     throw new MessagingError("Give the group a name.", 400, "TITLE_REQUIRED");
   }
 
+  const membersVisibleToMembers =
+    input.type === "GROUP" ? (input.membersVisibleToMembers ?? true) : true;
+
   if (input.type === "DIRECT") {
     const existing = await prisma.conversation.findFirst({
       where: {
@@ -514,7 +622,7 @@ export async function createConversation(
       return {
         conversation: {
           ...existing,
-          participants: existing.participants.map(serializeParticipant),
+          ...buildConversationVisibilityForViewer(existing, actorId, true),
         },
         existing: true,
       };
@@ -542,16 +650,24 @@ export async function createConversation(
         action: input.type === "GROUP" ? "CONVERSATION_CREATED" : "DIRECT_CONVERSATION_CREATED",
         entityType: "Conversation",
         entityId: created.id,
-        detail: { type: input.type, participantCount: participantIds.length + 1 },
+        detail: {
+          type: input.type,
+          participantCount: participantIds.length + 1,
+          ...(input.type === "GROUP" ? { membersVisibleToMembers } : {}),
+        },
       },
     });
     return created;
   });
 
+  if (input.type === "GROUP") {
+    getVisibilityCache().set(conversation.id, membersVisibleToMembers);
+  }
+
   return {
     conversation: {
       ...conversation,
-      participants: conversation.participants.map(serializeParticipant),
+      ...buildConversationVisibilityForViewer(conversation, actorId, membersVisibleToMembers),
     },
     existing: false,
   };
@@ -585,10 +701,18 @@ export async function addConversationParticipants(
     );
   }
   const validIds = await assertRecipientsAllowed(actorId, permissions, participantIds);
+  const visibilityMap = await resolveConversationVisibilityMap([conversationId]);
+  const membersVisibleToMembers = visibilityMap.get(conversationId) ?? true;
   const existingIds = new Set(conversation.participants.map((participant) => participant.userId));
   const newIds = validIds.filter((id) => !existingIds.has(id));
   if (newIds.length === 0) {
-    return { conversation: { ...conversation, participants: conversation.participants.map(serializeParticipant) }, added: [] };
+    return {
+      conversation: {
+        ...conversation,
+        ...buildConversationVisibilityForViewer(conversation, actorId, membersVisibleToMembers),
+      },
+      added: [],
+    };
   }
   const updated = await prisma.$transaction(async (tx) => {
     await tx.conversationParticipant.createMany({
@@ -619,8 +743,60 @@ export async function addConversationParticipants(
   });
   await processNotificationOutbox();
   return {
-    conversation: { ...updated, participants: updated.participants.map(serializeParticipant) },
+    conversation: {
+      ...updated,
+      ...buildConversationVisibilityForViewer(updated, actorId, membersVisibleToMembers),
+    },
     added: newIds,
+  };
+}
+
+export async function setConversationMemberVisibility(
+  actorId: string,
+  permissions: MessagingPermissionSet,
+  conversationId: string,
+  membersVisibleToMembers: boolean,
+) {
+  if (!canSendMessages(permissions)) {
+    throw new MessagingError("You are not authorized to send messages.", 403, "MESSAGES_FORBIDDEN");
+  }
+  const conversation = await loadConversationForUser(conversationId, actorId);
+  if (conversation.type !== "GROUP") {
+    throw new MessagingError(
+      "Member visibility permissions apply only to group conversations.",
+      400,
+      "INVALID_CONVERSATION",
+    );
+  }
+  const actorMembership = conversation.participants.find(
+    (participant) => participant.userId === actorId,
+  );
+  if (!actorMembership?.isAdmin) {
+    throw new MessagingError(
+      "Only a group administrator can change member visibility permissions.",
+      403,
+      "MESSAGES_FORBIDDEN",
+    );
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      actorId,
+      action: "CONVERSATION_PERMISSIONS_UPDATED",
+      entityType: "Conversation",
+      entityId: conversationId,
+      detail: {
+        type: conversation.type,
+        title: conversation.title ?? null,
+        membersVisibleToMembers,
+      },
+    },
+  });
+  getVisibilityCache().set(conversationId, membersVisibleToMembers);
+
+  return {
+    ok: true,
+    ...buildConversationVisibilityForViewer(conversation, actorId, membersVisibleToMembers),
   };
 }
 

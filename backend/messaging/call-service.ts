@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
+import type { CallHistoryEntry, CallHistoryOutcome } from "../../src/lib/call-types";
 import { prisma } from "../prisma";
 import {
   MessagingError,
@@ -60,6 +61,7 @@ type InternalCallSession = {
   startedAt: string;
   startedAtMs: number;
   participants: Map<string, CallParticipantState>;
+  everJoinedIds: Set<string>;
   signalSeq: number;
   recentSignals: CallSignalEvent[];
 };
@@ -169,14 +171,14 @@ function broadcastCallUpdate(session: InternalCallSession, eventName: "call.star
   }
 }
 
-function recordCallAudit(
+async function recordCallAudit(
   actorId: string,
   action: "CALL_STARTED" | "CALL_ENDED",
   session: InternalCallSession,
   extraDetail?: Record<string, unknown>,
 ) {
-  void prisma.auditLog
-    .create({
+  try {
+    await prisma.auditLog.create({
       data: {
         actorId,
         action,
@@ -187,14 +189,20 @@ function recordCallAudit(
           callMode: session.mode,
           conversationType: session.conversationType,
           participantCount: session.participants.size,
+          joinedCount: session.everJoinedIds.size,
+          startedByUserId: session.startedByUserId,
+          startedByName: session.startedByName,
+          startedAt: session.startedAt,
           ...extraDetail,
         },
       },
-    })
-    .catch(() => undefined);
+    });
+  } catch {
+    // Audit persistence failure should never disrupt live signaling state
+  }
 }
 
-function endCallSession(
+async function endCallSession(
   session: InternalCallSession,
   actorId: string,
   reason: "ENDED" | "DECLINED" | "NO_PARTICIPANTS",
@@ -205,6 +213,7 @@ function endCallSession(
   if (store.callIdByConversation.get(session.conversationId) === session.id) {
     store.callIdByConversation.delete(session.conversationId);
   }
+  const endedAt = new Date().toISOString();
   const durationSeconds = Math.max(
     0,
     Math.round((Date.now() - session.startedAtMs) / 1000),
@@ -217,7 +226,11 @@ function endCallSession(
       durationSeconds,
     });
   }
-  recordCallAudit(actorId, "CALL_ENDED", session, { reason, durationSeconds });
+  await recordCallAudit(actorId, "CALL_ENDED", session, {
+    reason,
+    durationSeconds,
+    endedAt,
+  });
 }
 
 function shouldAutoEndCall(session: InternalCallSession): "DECLINED" | "NO_PARTICIPANTS" | null {
@@ -337,6 +350,7 @@ export async function startOrJoinConversationCall(
     startedAt: now,
     startedAtMs: Date.now(),
     participants: new Map(),
+    everJoinedIds: new Set([actorId]),
     signalSeq: 0,
     recentSignals: [],
   };
@@ -362,7 +376,7 @@ export async function startOrJoinConversationCall(
   store.calls.set(session.id, session);
   store.callIdByConversation.set(conversation.id, session.id);
 
-  recordCallAudit(actorId, "CALL_STARTED", session);
+  await recordCallAudit(actorId, "CALL_STARTED", session);
   broadcastCallUpdate(session, "call.started");
 
   return {
@@ -386,6 +400,7 @@ export async function joinCall(
   participant.status = "JOINED";
   participant.joinedAt = participant.joinedAt ?? now;
   participant.updatedAt = now;
+  session.everJoinedIds.add(userId);
   if (typeof input?.audioEnabled === "boolean") {
     participant.audioEnabled = input.audioEnabled;
   }
@@ -412,7 +427,7 @@ export async function declineCall(userId: string, callId: string) {
 
   const endReason = shouldAutoEndCall(session);
   if (endReason) {
-    endCallSession(session, userId, endReason);
+    await endCallSession(session, userId, endReason);
     return { ended: true, call: null };
   }
 
@@ -431,7 +446,7 @@ export async function leaveCall(userId: string, callId: string) {
 
   const endReason = shouldAutoEndCall(session);
   if (endReason) {
-    endCallSession(session, userId, endReason);
+    await endCallSession(session, userId, endReason);
     return { ended: true, call: null };
   }
 
@@ -570,4 +585,131 @@ export function subscribeToCallEvents(userId: string, response: Response) {
   response.on("close", cleanup);
   response.on("error", cleanup);
   return cleanup;
+}
+
+export async function listCallHistoryForConversations(
+  conversations: Array<{
+    id: string;
+    type: "DIRECT" | "GROUP";
+    displayName: string;
+  }>,
+): Promise<CallHistoryEntry[]> {
+  if (conversations.length === 0) return [];
+  const convById = new Map(conversations.map((conversation) => [conversation.id, conversation]));
+
+  const logs = await prisma.auditLog.findMany({
+    where: {
+      entityType: "Conversation",
+      entityId: { in: conversations.map((conversation) => conversation.id) },
+      action: { in: ["CALL_STARTED", "CALL_ENDED"] },
+    },
+    include: {
+      actor: { select: { id: true, fullName: true } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 500,
+  });
+
+  const entriesByCallId = new Map<string, CallHistoryEntry>();
+
+  for (const log of logs) {
+    if (!log.entityId) continue;
+    const conv = convById.get(log.entityId);
+    if (!conv) continue;
+
+    const detail =
+      log.detail && typeof log.detail === "object" && !Array.isArray(log.detail)
+        ? (log.detail as Record<string, unknown>)
+        : {};
+    const callId = typeof detail.callId === "string" ? detail.callId : log.id;
+    const mode = detail.callMode === "VIDEO" ? "VIDEO" : "AUDIO";
+    const participantCount =
+      typeof detail.participantCount === "number" ? detail.participantCount : 2;
+    const joinedCount =
+      typeof detail.joinedCount === "number" ? detail.joinedCount : 1;
+    const startedByUserId =
+      typeof detail.startedByUserId === "string"
+        ? detail.startedByUserId
+        : (log.actorId ?? "");
+    const startedByName =
+      typeof detail.startedByName === "string"
+        ? detail.startedByName
+        : (log.actor?.fullName ?? "Member");
+    const startedAt =
+      typeof detail.startedAt === "string"
+        ? detail.startedAt
+        : log.createdAt.toISOString();
+
+    const existing = entriesByCallId.get(callId);
+    if (log.action === "CALL_STARTED") {
+      entriesByCallId.set(callId, {
+        callId,
+        conversationId: conv.id,
+        conversationType: conv.type,
+        conversationTitle: conv.displayName,
+        mode,
+        startedByUserId,
+        startedByName,
+        startedAt,
+        endedAt: existing?.endedAt ?? null,
+        durationSeconds: existing?.durationSeconds ?? 0,
+        participantCount,
+        joinedCount: existing ? Math.max(existing.joinedCount, joinedCount) : joinedCount,
+        outcome: existing?.outcome ?? "ENDED",
+      });
+    } else if (log.action === "CALL_ENDED") {
+      const reason = typeof detail.reason === "string" ? detail.reason : "ENDED";
+      const durationSeconds =
+        typeof detail.durationSeconds === "number" ? Math.max(0, detail.durationSeconds) : 0;
+      const endedAt =
+        typeof detail.endedAt === "string"
+          ? detail.endedAt
+          : log.createdAt.toISOString();
+      const outcome: CallHistoryOutcome =
+        joinedCount >= 2 ? "COMPLETED" : reason === "DECLINED" ? "DECLINED" : "MISSED";
+
+      entriesByCallId.set(callId, {
+        callId,
+        conversationId: conv.id,
+        conversationType: conv.type,
+        conversationTitle: conv.displayName,
+        mode,
+        startedByUserId: existing?.startedByUserId || startedByUserId,
+        startedByName:
+          existing?.startedByName ||
+          (typeof detail.startedByName === "string" ? detail.startedByName : startedByName),
+        startedAt: existing?.startedAt || startedAt,
+        endedAt,
+        durationSeconds,
+        participantCount,
+        joinedCount,
+        outcome,
+      });
+    }
+  }
+
+  // Merge active in-progress calls so live duration & status show up immediately.
+  for (const session of getStore().calls.values()) {
+    const conv = convById.get(session.conversationId);
+    if (!conv) continue;
+    entriesByCallId.set(session.id, {
+      callId: session.id,
+      conversationId: conv.id,
+      conversationType: conv.type,
+      conversationTitle: conv.displayName,
+      mode: session.mode,
+      startedByUserId: session.startedByUserId,
+      startedByName: session.startedByName,
+      startedAt: session.startedAt,
+      endedAt: null,
+      durationSeconds: Math.max(0, Math.round((Date.now() - session.startedAtMs) / 1000)),
+      participantCount: session.participants.size,
+      joinedCount: session.everJoinedIds.size,
+      outcome: "ACTIVE",
+    });
+  }
+
+  return Array.from(entriesByCallId.values()).sort((a, b) =>
+    b.startedAt.localeCompare(a.startedAt),
+  );
 }

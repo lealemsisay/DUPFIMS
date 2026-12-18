@@ -311,13 +311,17 @@ test("SSE call stream sets streaming headers and pushes initial snapshot", async
   controller.abort();
 });
 
-test("permissions policy, metadata, and messaging UI expose video and audio calls cleanly", () => {
+test("permissions policy, metadata, pre-call device permission prompt, and group member visibility controls are wired cleanly", () => {
   const nextConfig = readFileSync(resolve(process.cwd(), "next.config.ts"), "utf8");
   const metadata = JSON.parse(readFileSync(resolve(process.cwd(), "metadata.json"), "utf8")) as {
     requestFramePermissions?: string[];
   };
   const workspace = readFileSync(
     resolve(process.cwd(), "src/components/messages-workspace.tsx"),
+    "utf8",
+  );
+  const callDock = readFileSync(
+    resolve(process.cwd(), "src/components/messaging-call-dock.tsx"),
     "utf8",
   );
   const shell = readFileSync(resolve(process.cwd(), "src/components/dashboard-shell.tsx"), "utf8");
@@ -327,5 +331,231 @@ test("permissions policy, metadata, and messaging UI expose video and audio call
   assert.match(workspace, /Start audio call/);
   assert.match(workspace, /Start video call/);
   assert.match(workspace, /MessagingCallStage/);
+  assert.match(workspace, /CallPermissionDialog/);
+  assert.match(workspace, /Visible to members/);
+  assert.match(workspace, /Visible to group members/);
+  assert.match(callDock, /queryDevicePermission/);
+  assert.match(callDock, /requestMediaWithFeedback/);
+  assert.match(callDock, /Camera & Microphone Permission/);
+  assert.match(callDock, /Join listen-only/);
   assert.match(shell, /GlobalCallAlert/);
 });
+
+test("group chat enforces and updates member visibility permissions per group", async () => {
+  const recipientsRes = await apiAs<{ recipients: Array<{ id: string; username: string }> }>(
+    "president",
+    "/api/messaging/recipients",
+  );
+  assert.equal(recipientsRes.status, 200);
+  const secretary = recipientsRes.data.recipients.find((item) => item.username === "secretary")!;
+  const vp = recipientsRes.data.recipients.find((item) => item.username === "vp")!;
+
+  // Create a direct conversation to verify group-only guard on permissions
+  const directRes = await apiAs<{ conversation: { id: string } }>(
+    "president",
+    "/api/messaging/conversations",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        type: "DIRECT",
+        participantIds: [secretary.id],
+      }),
+    },
+  );
+  assert.equal(directRes.status, 201);
+  const directPermRes = await apiAs(
+    "president",
+    `/api/messaging/conversations/${directRes.data.conversation.id}/permissions`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ membersVisibleToMembers: false }),
+    },
+  );
+  assert.equal(directPermRes.status, 400);
+
+  // Create a GROUP conversation with members hidden from regular members initially
+  const groupRes = await apiAs<{
+    conversation: {
+      id: string;
+      membersVisibleToMembers: boolean;
+      canViewMembers: boolean;
+      canManageGroupPermissions: boolean;
+      memberCount: number;
+      participants: Array<{ userId: string }>;
+    };
+  }>("president", "/api/messaging/conversations", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "GROUP",
+      title: "Restricted Roster Group",
+      participantIds: [secretary.id, vp.id],
+      membersVisibleToMembers: false,
+    }),
+  });
+  assert.equal(groupRes.status, 201);
+  const groupId = groupRes.data.conversation.id;
+  assert.equal(groupRes.data.conversation.membersVisibleToMembers, false);
+  assert.equal(groupRes.data.conversation.canViewMembers, true);
+  assert.equal(groupRes.data.conversation.canManageGroupPermissions, true);
+  assert.equal(groupRes.data.conversation.memberCount, 3);
+  assert.equal(groupRes.data.conversation.participants.length, 3);
+
+  // Non-admin member sees restricted roster (only self) and cannot inspect peers or change permission
+  const secThreadHidden = await apiAs<{
+    membersVisibleToMembers: boolean;
+    canViewMembers: boolean;
+    canManageGroupPermissions: boolean;
+    memberCount: number;
+    participants: Array<{ userId: string }>;
+  }>("secretary", `/api/messaging/conversations/${groupId}`);
+  assert.equal(secThreadHidden.status, 200);
+  assert.equal(secThreadHidden.data.membersVisibleToMembers, false);
+  assert.equal(secThreadHidden.data.canViewMembers, false);
+  assert.equal(secThreadHidden.data.canManageGroupPermissions, false);
+  assert.equal(secThreadHidden.data.memberCount, 3);
+  assert.equal(secThreadHidden.data.participants.length, 1);
+  assert.equal(secThreadHidden.data.participants[0]?.userId, secretary.id);
+
+  const nonAdminToggle = await apiAs(
+    "secretary",
+    `/api/messaging/conversations/${groupId}/permissions`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ membersVisibleToMembers: true }),
+    },
+  );
+  assert.equal(nonAdminToggle.status, 403);
+
+  // Group admin enables member visibility for everyone
+  const adminToggle = await apiAs<{
+    ok: boolean;
+    membersVisibleToMembers: boolean;
+    canViewMembers: boolean;
+    participants: Array<{ userId: string }>;
+  }>("president", `/api/messaging/conversations/${groupId}/permissions`, {
+    method: "PATCH",
+    body: JSON.stringify({ membersVisibleToMembers: true }),
+  });
+  assert.equal(adminToggle.status, 200);
+  assert.equal(adminToggle.data.ok, true);
+  assert.equal(adminToggle.data.membersVisibleToMembers, true);
+
+  // Non-admin member now sees the full participant list in thread and list
+  const secThreadVisible = await apiAs<{
+    membersVisibleToMembers: boolean;
+    canViewMembers: boolean;
+    memberCount: number;
+    participants: Array<{ userId: string }>;
+  }>("secretary", `/api/messaging/conversations/${groupId}`);
+  assert.equal(secThreadVisible.status, 200);
+  assert.equal(secThreadVisible.data.membersVisibleToMembers, true);
+  assert.equal(secThreadVisible.data.canViewMembers, true);
+  assert.equal(secThreadVisible.data.memberCount, 3);
+  assert.equal(secThreadVisible.data.participants.length, 3);
+});
+
+test("messaging history records direct/group chats along with audio and video call records", async () => {
+  const recipientsRes = await apiAs<{ recipients: Array<{ id: string; username: string }> }>(
+    "president",
+    "/api/messaging/recipients",
+  );
+  const secretary = recipientsRes.data.recipients.find((item) => item.username === "secretary")!;
+
+  const convRes = await apiAs<{ conversation: { id: string } }>(
+    "president",
+    "/api/messaging/conversations",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        type: "DIRECT",
+        participantIds: [secretary.id],
+      }),
+    },
+  );
+  const conversationId = convRes.data.conversation.id;
+
+  // Send a chat message so chat history has message count + preview
+  const msgRes = await apiAs("president", `/api/messaging/conversations/${conversationId}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ body: "History check message" }),
+  });
+  assert.equal(msgRes.status, 201);
+
+  // Run an audio call and have secretary join then leave so outcome is COMPLETED
+  const startAudio = await apiAs<{ call: { id: string } }>(
+    "president",
+    `/api/messaging/conversations/${conversationId}/calls`,
+    {
+      method: "POST",
+      body: JSON.stringify({ mode: "AUDIO" }),
+    },
+  );
+  assert.equal(startAudio.status, 201);
+  await apiAs("secretary", `/api/messaging/calls/${startAudio.data.call.id}/join`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  await apiAs("secretary", `/api/messaging/calls/${startAudio.data.call.id}/leave`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+
+  // Run a video call where secretary declines so outcome is DECLINED
+  const startVideo = await apiAs<{ call: { id: string } }>(
+    "president",
+    `/api/messaging/conversations/${conversationId}/calls`,
+    {
+      method: "POST",
+      body: JSON.stringify({ mode: "VIDEO" }),
+    },
+  );
+  assert.equal(startVideo.status, 201);
+  await apiAs("secretary", `/api/messaging/calls/${startVideo.data.call.id}/decline`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+
+  // Conversation thread includes chronological callHistory entries
+  const threadRes = await apiAs<{
+    callHistory: Array<{ callId: string; mode: string; outcome: string }>;
+  }>("president", `/api/messaging/conversations/${conversationId}`);
+  assert.equal(threadRes.status, 200);
+  assert.ok(
+    threadRes.data.callHistory.some(
+      (entry) => entry.callId === startAudio.data.call.id && entry.mode === "AUDIO" && entry.outcome === "COMPLETED",
+    ),
+  );
+  assert.ok(
+    threadRes.data.callHistory.some(
+      (entry) => entry.callId === startVideo.data.call.id && entry.mode === "VIDEO" && entry.outcome === "DECLINED",
+    ),
+  );
+
+  // Global /api/messaging/history exposes chat + audio + video records for participants only
+  const historyRes = await apiAs<{
+    chats: Array<{ conversationId: string; messageCount: number; callCount: number }>;
+    calls: Array<{ callId: string; mode: string; outcome: string }>;
+    summary: { totalChats: number; totalMessages: number; audioCalls: number; videoCalls: number };
+  }>("secretary", "/api/messaging/history");
+  assert.equal(historyRes.status, 200);
+  const matchingChat = historyRes.data.chats.find((c) => c.conversationId === conversationId);
+  assert.ok(matchingChat);
+  assert.ok(matchingChat.messageCount >= 1);
+  assert.ok(matchingChat.callCount >= 2);
+  assert.ok(historyRes.data.calls.some((c) => c.callId === startAudio.data.call.id));
+  assert.ok(historyRes.data.calls.some((c) => c.callId === startVideo.data.call.id));
+  assert.ok(historyRes.data.summary.audioCalls >= 1);
+  assert.ok(historyRes.data.summary.videoCalls >= 1);
+
+  // Uninvolved user (vp) does not see private direct conversation calls in their history
+  const vpHistory = await apiAs<{
+    calls: Array<{ callId: string }>;
+  }>("vp", "/api/messaging/history");
+  assert.equal(vpHistory.status, 200);
+  assert.equal(
+    vpHistory.data.calls.some((c) => c.callId === startAudio.data.call.id),
+    false,
+  );
+});
+
+

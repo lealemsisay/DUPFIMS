@@ -9,6 +9,7 @@ import {
   PhoneCall,
   PhoneIncoming,
   PhoneOff,
+  ShieldCheck,
   Users,
   Video,
   VideoOff,
@@ -73,77 +74,129 @@ function stopMediaStream(stream: MediaStream | null) {
   }
 }
 
-async function acquireCallMedia(wantVideo: boolean): Promise<{
+export type DevicePermissionState = "granted" | "prompt" | "denied" | "unknown";
+
+export type CallPermissionPrompt = {
+  action: "start" | "accept";
+  conversationId: string;
+  callId?: string;
+  mode: CallMode;
+  audioOnly?: boolean;
+  conversationTitle: string;
+  micStatus: DevicePermissionState;
+  cameraStatus: DevicePermissionState;
+  requesting: boolean;
+  errorMessage?: string;
+  allowFallbackJoin?: boolean;
+};
+
+type AcquiredMediaResult = {
   stream: MediaStream | null;
   audioEnabled: boolean;
   videoEnabled: boolean;
   notice?: string;
-}> {
+};
+
+async function queryDevicePermission(
+  name: "microphone" | "camera",
+): Promise<DevicePermissionState> {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+    return "unknown";
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: name as PermissionName,
+    });
+    if (
+      status.state === "granted" ||
+      status.state === "prompt" ||
+      status.state === "denied"
+    ) {
+      return status.state;
+    }
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function requestMediaWithFeedback(wantVideo: boolean): Promise<
+  | { ok: true; media: AcquiredMediaResult }
+  | { ok: false; denied: boolean; message: string }
+> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     return {
-      stream: null,
-      audioEnabled: false,
-      videoEnabled: false,
-      notice:
-        "Camera and microphone APIs are unavailable on this connection. Joined in listen-only mode.",
+      ok: false,
+      denied: false,
+      message:
+        "Camera and microphone access requires a secure browser connection. You can still join in listen-only mode.",
     };
   }
 
-  if (wantVideo) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          facingMode: "user",
-        },
-      });
-      return {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: wantVideo
+        ? {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: "user",
+          }
+        : false,
+    });
+    return {
+      ok: true,
+      media: {
         stream,
         audioEnabled: stream.getAudioTracks().length > 0,
-        videoEnabled: stream.getVideoTracks().length > 0,
-      };
-    } catch {
+        videoEnabled: wantVideo && stream.getVideoTracks().length > 0,
+      },
+    };
+  } catch (error) {
+    const errorName = error instanceof DOMException ? error.name : "";
+    const denied =
+      errorName === "NotAllowedError" ||
+      errorName === "PermissionDeniedError" ||
+      errorName === "SecurityError";
+
+    if (wantVideo && !denied) {
+      // Camera hardware missing or busy — check if audio-only microphone access succeeds
       try {
         const audioOnly = await navigator.mediaDevices.getUserMedia({
           audio: true,
           video: false,
         });
         return {
-          stream: audioOnly,
-          audioEnabled: audioOnly.getAudioTracks().length > 0,
-          videoEnabled: false,
-          notice: "Camera unavailable or denied — connected with audio only.",
+          ok: true,
+          media: {
+            stream: audioOnly,
+            audioEnabled: audioOnly.getAudioTracks().length > 0,
+            videoEnabled: false,
+            notice: "No camera was available — connected with audio only.",
+          },
         };
-      } catch {
+      } catch (audioError) {
+        const audioErrorName =
+          audioError instanceof DOMException ? audioError.name : "";
+        const audioDenied =
+          audioErrorName === "NotAllowedError" ||
+          audioErrorName === "PermissionDeniedError";
         return {
-          stream: null,
-          audioEnabled: false,
-          videoEnabled: false,
-          notice:
-            "Microphone and camera permissions were not granted — joined in listen-only mode.",
+          ok: false,
+          denied: audioDenied,
+          message: audioDenied
+            ? "Microphone and camera permission was denied. Allow access in your browser address bar and click Retry."
+            : "No working microphone or camera was detected on this device.",
         };
       }
     }
-  }
 
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: false,
-    });
     return {
-      stream,
-      audioEnabled: stream.getAudioTracks().length > 0,
-      videoEnabled: false,
-    };
-  } catch {
-    return {
-      stream: null,
-      audioEnabled: false,
-      videoEnabled: false,
-      notice: "Microphone unavailable or denied — joined in listen-only mode.",
+      ok: false,
+      denied,
+      message: denied
+        ? `Access to your ${wantVideo ? "camera and microphone" : "microphone"} was denied. Allow permission in your browser settings and click Retry.`
+        : `No working ${wantVideo ? "camera or microphone" : "microphone"} was detected on this device.`,
     };
   }
 }
@@ -168,6 +221,8 @@ export function useMessagingCalls({
   const [callNotice, setCallNotice] = useState<string>();
   const [callMinimized, setCallMinimized] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [permissionPrompt, setPermissionPrompt] =
+    useState<CallPermissionPrompt | null>(null);
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
@@ -175,6 +230,8 @@ export function useMessagingCalls({
   const callsRef = useRef<CallSessionState[]>([]);
   const lastSignalSeqRef = useRef(0);
   const seenSignalSeqsRef = useRef<Set<number>>(new Set());
+  const verifiedAudioSessionRef = useRef(false);
+  const verifiedVideoSessionRef = useRef(false);
 
   const activeCall = useMemo(
     () => calls.find((call) => call.id === activeCallId) ?? null,
@@ -700,25 +757,18 @@ export function useMessagingCalls({
     }
   }, [cleanupPeerResources, removeCallFromState, upsertCallInState]);
 
-  const startConversationCall = useCallback(
-    async (conversationId: string, mode: CallMode) => {
-      const existingInConversation = callsRef.current.find(
-        (call) => call.conversationId === conversationId,
-      );
-      if (activeCallIdRef.current && activeCallIdRef.current === existingInConversation?.id) {
-        setCallMinimized(false);
-        return;
-      }
+  const executeStartConversationCall = useCallback(
+    async (
+      conversationId: string,
+      mode: CallMode,
+      media: AcquiredMediaResult,
+    ) => {
       if (activeCallIdRef.current) {
         await leaveActiveCall();
       }
-
       setCallBusy(true);
       setCallNotice(undefined);
       try {
-        const wantVideo =
-          existingInConversation ? existingInConversation.mode === "VIDEO" : mode === "VIDEO";
-        const media = await acquireCallMedia(wantVideo);
         localStreamRef.current = media.stream;
         setLocalStream(media.stream);
         setAudioEnabled(media.audioEnabled);
@@ -751,17 +801,14 @@ export function useMessagingCalls({
     [cleanupPeerResources, leaveActiveCall, onError, onOpenConversation, upsertCallInState],
   );
 
-  const acceptCall = useCallback(
-    async (callId: string, forceAudioOnly = false) => {
-      const targetCall = callsRef.current.find((call) => call.id === callId);
+  const executeAcceptCall = useCallback(
+    async (callId: string, media: AcquiredMediaResult) => {
       if (activeCallIdRef.current && activeCallIdRef.current !== callId) {
         await leaveActiveCall();
       }
       setCallBusy(true);
       setCallNotice(undefined);
       try {
-        const wantVideo = !forceAudioOnly && targetCall?.mode === "VIDEO";
-        const media = await acquireCallMedia(wantVideo);
         localStreamRef.current = media.stream;
         setLocalStream(media.stream);
         setAudioEnabled(media.audioEnabled);
@@ -792,6 +839,191 @@ export function useMessagingCalls({
     },
     [cleanupPeerResources, leaveActiveCall, onError, onOpenConversation, upsertCallInState],
   );
+
+  const startConversationCall = useCallback(
+    async (conversationId: string, mode: CallMode, conversationTitle?: string) => {
+      const existingInConversation = callsRef.current.find(
+        (call) => call.conversationId === conversationId,
+      );
+      if (activeCallIdRef.current && activeCallIdRef.current === existingInConversation?.id) {
+        setCallMinimized(false);
+        return;
+      }
+
+      const effectiveMode = existingInConversation ? existingInConversation.mode : mode;
+      const wantVideo = effectiveMode === "VIDEO";
+      const [micStatus, cameraStatus] = await Promise.all([
+        queryDevicePermission("microphone"),
+        wantVideo ? queryDevicePermission("camera") : Promise.resolve<DevicePermissionState>("granted"),
+      ]);
+
+      const alreadyVerified =
+        verifiedAudioSessionRef.current &&
+        (!wantVideo || verifiedVideoSessionRef.current) &&
+        micStatus === "granted" &&
+        (!wantVideo || cameraStatus === "granted");
+
+      if (!alreadyVerified) {
+        setPermissionPrompt({
+          action: existingInConversation ? "accept" : "start",
+          conversationId,
+          callId: existingInConversation?.id,
+          mode: effectiveMode,
+          conversationTitle:
+            existingInConversation?.conversationTitle ??
+            conversationTitle ??
+            "Conversation",
+          micStatus,
+          cameraStatus,
+          requesting: false,
+        });
+        return;
+      }
+
+      const mediaResult = await requestMediaWithFeedback(wantVideo);
+      if (!mediaResult.ok) {
+        setPermissionPrompt({
+          action: existingInConversation ? "accept" : "start",
+          conversationId,
+          callId: existingInConversation?.id,
+          mode: effectiveMode,
+          conversationTitle:
+            existingInConversation?.conversationTitle ??
+            conversationTitle ??
+            "Conversation",
+          micStatus: await queryDevicePermission("microphone"),
+          cameraStatus: wantVideo ? await queryDevicePermission("camera") : "granted",
+          requesting: false,
+          errorMessage: mediaResult.message,
+          allowFallbackJoin: true,
+        });
+        return;
+      }
+
+      if (existingInConversation) {
+        await executeAcceptCall(existingInConversation.id, mediaResult.media);
+      } else {
+        await executeStartConversationCall(conversationId, mode, mediaResult.media);
+      }
+    },
+    [executeAcceptCall, executeStartConversationCall],
+  );
+
+  const acceptCall = useCallback(
+    async (callId: string, forceAudioOnly = false) => {
+      const targetCall = callsRef.current.find((call) => call.id === callId);
+      const wantVideo = !forceAudioOnly && targetCall?.mode === "VIDEO";
+      const [micStatus, cameraStatus] = await Promise.all([
+        queryDevicePermission("microphone"),
+        wantVideo ? queryDevicePermission("camera") : Promise.resolve<DevicePermissionState>("granted"),
+      ]);
+
+      const alreadyVerified =
+        verifiedAudioSessionRef.current &&
+        (!wantVideo || verifiedVideoSessionRef.current) &&
+        micStatus === "granted" &&
+        (!wantVideo || cameraStatus === "granted");
+
+      if (!alreadyVerified) {
+        setPermissionPrompt({
+          action: "accept",
+          conversationId: targetCall?.conversationId ?? "",
+          callId,
+          mode: targetCall?.mode ?? "AUDIO",
+          audioOnly: forceAudioOnly,
+          conversationTitle: targetCall?.conversationTitle ?? "Call",
+          micStatus,
+          cameraStatus,
+          requesting: false,
+        });
+        return;
+      }
+
+      const mediaResult = await requestMediaWithFeedback(wantVideo);
+      if (!mediaResult.ok) {
+        setPermissionPrompt({
+          action: "accept",
+          conversationId: targetCall?.conversationId ?? "",
+          callId,
+          mode: targetCall?.mode ?? "AUDIO",
+          audioOnly: forceAudioOnly,
+          conversationTitle: targetCall?.conversationTitle ?? "Call",
+          micStatus: await queryDevicePermission("microphone"),
+          cameraStatus: wantVideo ? await queryDevicePermission("camera") : "granted",
+          requesting: false,
+          errorMessage: mediaResult.message,
+          allowFallbackJoin: true,
+        });
+        return;
+      }
+
+      await executeAcceptCall(callId, mediaResult.media);
+    },
+    [executeAcceptCall],
+  );
+
+  const confirmCallPermission = useCallback(
+    async (listenOnly = false) => {
+      const prompt = permissionPrompt;
+      if (!prompt) return;
+
+      const wantVideo = !prompt.audioOnly && prompt.mode === "VIDEO";
+      let media: AcquiredMediaResult;
+
+      if (listenOnly) {
+        media = {
+          stream: null,
+          audioEnabled: false,
+          videoEnabled: false,
+          notice: "Joined in listen-only mode without microphone or camera access.",
+        };
+        setPermissionPrompt(null);
+      } else {
+        setPermissionPrompt((current) =>
+          current
+            ? { ...current, requesting: true, errorMessage: undefined }
+            : current,
+        );
+        const result = await requestMediaWithFeedback(wantVideo);
+        if (!result.ok) {
+          const [micStatus, cameraStatus] = await Promise.all([
+            queryDevicePermission("microphone"),
+            wantVideo
+              ? queryDevicePermission("camera")
+              : Promise.resolve<DevicePermissionState>("granted"),
+          ]);
+          setPermissionPrompt((current) =>
+            current
+              ? {
+                  ...current,
+                  requesting: false,
+                  micStatus,
+                  cameraStatus,
+                  errorMessage: result.message,
+                  allowFallbackJoin: true,
+                }
+              : null,
+          );
+          return;
+        }
+        verifiedAudioSessionRef.current = true;
+        if (wantVideo) verifiedVideoSessionRef.current = true;
+        media = result.media;
+        setPermissionPrompt(null);
+      }
+
+      if (prompt.action === "accept" && prompt.callId) {
+        await executeAcceptCall(prompt.callId, media);
+      } else {
+        await executeStartConversationCall(prompt.conversationId, prompt.mode, media);
+      }
+    },
+    [executeAcceptCall, executeStartConversationCall, permissionPrompt],
+  );
+
+  const cancelCallPermission = useCallback(() => {
+    setPermissionPrompt(null);
+  }, []);
 
   const declineIncomingCall = useCallback(
     async (callId: string) => {
@@ -992,10 +1224,13 @@ export function useMessagingCalls({
     callNotice,
     callMinimized,
     elapsedSeconds,
+    permissionPrompt,
     setCallMinimized,
     dismissNotice,
     startConversationCall,
     acceptCall,
+    confirmCallPermission,
+    cancelCallPermission,
     declineIncomingCall,
     leaveActiveCall,
     toggleAudio,
@@ -1530,3 +1765,163 @@ export function ActiveConversationCallPrompt({
     </div>
   );
 }
+
+function permissionLabel(state: DevicePermissionState): string {
+  switch (state) {
+    case "granted":
+      return "Allowed";
+    case "denied":
+      return "Blocked in browser";
+    default:
+      return "Will ask in browser";
+  }
+}
+
+export function CallPermissionDialog({
+  prompt,
+  onAllow,
+  onJoinListenOnly,
+  onCancel,
+}: {
+  prompt: CallPermissionPrompt | null;
+  onAllow: () => void;
+  onJoinListenOnly: () => void;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    if (!prompt) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !prompt?.requesting) {
+        onCancel();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onCancel, prompt]);
+
+  if (!prompt) return null;
+
+  const needsCamera = !prompt.audioOnly && prompt.mode === "VIDEO";
+
+  return (
+    <div
+      className="user-dialog-backdrop"
+      onMouseDown={() => {
+        if (!prompt.requesting) onCancel();
+      }}
+    >
+      <div
+        className="user-dialog call-permission-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="call-permission-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="user-dialog-header">
+          <div className="call-permission-header-copy">
+            <h2 id="call-permission-title">
+              {needsCamera ? "Camera & Microphone Permission" : "Microphone Permission"}
+            </h2>
+            <p className="call-permission-subtitle">
+              {prompt.action === "accept" ? "Before joining" : "Before calling"}{" "}
+              <strong>{prompt.conversationTitle}</strong>, allow access so participants can{" "}
+              {needsCamera ? "hear and see you" : "hear you"}.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="user-icon-button"
+            onClick={onCancel}
+            disabled={prompt.requesting}
+            aria-label="Close permission dialog"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="call-permission-body">
+          <div className="call-permission-devices">
+            <div className="call-permission-device-row">
+              <span className="call-permission-device-icon" aria-hidden="true">
+                <Mic size={16} />
+              </span>
+              <div className="call-permission-device-info">
+                <strong>Microphone</strong>
+                <span>Required for voice audio during the call</span>
+              </div>
+              <span className={`call-permission-state is-${prompt.micStatus}`}>
+                {permissionLabel(prompt.micStatus)}
+              </span>
+            </div>
+
+            {needsCamera ? (
+              <div className="call-permission-device-row">
+                <span className="call-permission-device-icon" aria-hidden="true">
+                  <Video size={16} />
+                </span>
+                <div className="call-permission-device-info">
+                  <strong>Camera</strong>
+                  <span>Used for your video feed (you can turn it off anytime)</span>
+                </div>
+                <span className={`call-permission-state is-${prompt.cameraStatus}`}>
+                  {permissionLabel(prompt.cameraStatus)}
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {prompt.errorMessage ? (
+            <div className="user-alert is-error" role="alert">
+              {prompt.errorMessage}
+            </div>
+          ) : (
+            <p className="call-permission-hint">
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>
+                Click <strong>Allow</strong> when your browser prompts for device access. You can mute or turn off your camera at any moment.
+              </span>
+            </p>
+          )}
+        </div>
+
+        <footer className="call-permission-footer">
+          <button
+            type="button"
+            className="user-secondary-button"
+            onClick={onCancel}
+            disabled={prompt.requesting}
+          >
+            Cancel
+          </button>
+          <div className="call-permission-footer-primary">
+            {prompt.allowFallbackJoin ? (
+              <button
+                type="button"
+                className="user-secondary-button"
+                onClick={onJoinListenOnly}
+                disabled={prompt.requesting}
+              >
+                Join listen-only
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="user-primary-button"
+              onClick={onAllow}
+              disabled={prompt.requesting}
+            >
+              {prompt.requesting
+                ? "Requesting permission…"
+                : prompt.errorMessage
+                  ? "Retry permission"
+                  : needsCamera
+                    ? "Allow Camera & Microphone"
+                    : "Allow Microphone"}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}
+

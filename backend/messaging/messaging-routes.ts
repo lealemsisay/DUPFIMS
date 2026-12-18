@@ -14,6 +14,7 @@ import {
   listRecipients,
   markConversationRead,
   sendChatMessage,
+  setConversationMemberVisibility,
 } from "./messaging-service";
 import {
   declineCall,
@@ -21,6 +22,7 @@ import {
   getSignalsForUser,
   joinCall,
   leaveCall,
+  listCallHistoryForConversations,
   relayWebRtcSignal,
   startOrJoinConversationCall,
   subscribeToCallEvents,
@@ -59,6 +61,11 @@ const conversationSchema = z.object({
   type: z.enum(["DIRECT", "GROUP"]).default("DIRECT"),
   title: z.string().trim().max(120).optional(),
   participantIds: z.array(z.string().trim().min(1).max(64)).min(1).max(500),
+  membersVisibleToMembers: z.boolean().optional(),
+});
+
+const conversationPermissionsSchema = z.object({
+  membersVisibleToMembers: z.boolean(),
 });
 
 const sendSchema = z.object({
@@ -194,12 +201,73 @@ export function createMessagingRouter(middleware: MessagingMiddleware) {
     run(async (request, response) => {
       requireMessagingPermission(request, "messages:read");
       response.setHeader("Cache-Control", "private, no-store");
-      response.json(
-        await getConversation(
-          request.authenticatedUser!.id,
-          paramValue(request.params.conversationId),
-        ),
+      const thread = await getConversation(
+        request.authenticatedUser!.id,
+        paramValue(request.params.conversationId),
       );
+      const callHistory = await listCallHistoryForConversations([
+        {
+          id: thread.id,
+          type: thread.type,
+          displayName: thread.displayName,
+        },
+      ]);
+      response.json({
+        ...thread,
+        callHistory: [...callHistory].sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+      });
+    }),
+  );
+
+  router.get(
+    "/history",
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:read");
+      response.setHeader("Cache-Control", "private, no-store");
+      const convList = await listConversations(
+        request.authenticatedUser!.id,
+        permissionSet(request),
+      );
+      const allCalls = await listCallHistoryForConversations(
+        convList.conversations.map((conversation) => ({
+          id: conversation.id,
+          type: conversation.type,
+          displayName: conversation.displayName,
+        })),
+      );
+      const callsByConversation = new Map<string, number>();
+      for (const call of allCalls) {
+        callsByConversation.set(
+          call.conversationId,
+          (callsByConversation.get(call.conversationId) ?? 0) + 1,
+        );
+      }
+
+      const chats = convList.conversations.map((conversation) => ({
+        conversationId: conversation.id,
+        type: conversation.type,
+        displayName: conversation.displayName,
+        memberCount: conversation.memberCount,
+        messageCount: conversation.messageCount,
+        callCount: callsByConversation.get(conversation.id) ?? 0,
+        unreadCount: conversation.unreadCount,
+        createdAt: conversation.createdAt,
+        updatedAt: conversation.updatedAt,
+        lastMessage: conversation.lastMessage,
+      }));
+
+      response.json({
+        chats,
+        calls: allCalls,
+        summary: {
+          totalChats: chats.length,
+          totalMessages: chats.reduce((sum, item) => sum + item.messageCount, 0),
+          totalCalls: allCalls.length,
+          audioCalls: allCalls.filter((item) => item.mode === "AUDIO").length,
+          videoCalls: allCalls.filter((item) => item.mode === "VIDEO").length,
+          totalDurationSeconds: allCalls.reduce((sum, item) => sum + item.durationSeconds, 0),
+        },
+      });
     }),
   );
 
@@ -234,6 +302,23 @@ export function createMessagingRouter(middleware: MessagingMiddleware) {
           permissionSet(request),
           paramValue(request.params.conversationId),
           input.participantIds,
+        ),
+      );
+    }),
+  );
+
+  router.patch(
+    "/conversations/:conversationId/permissions",
+    middleware.requireSameOrigin,
+    run(async (request, response) => {
+      requireMessagingPermission(request, "messages:send");
+      const input = conversationPermissionsSchema.parse(request.body);
+      response.json(
+        await setConversationMemberVisibility(
+          request.authenticatedUser!.id,
+          permissionSet(request),
+          paramValue(request.params.conversationId),
+          input.membersVisibleToMembers,
         ),
       );
     }),
